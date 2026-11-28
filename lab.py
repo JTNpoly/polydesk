@@ -351,6 +351,10 @@ class Lab:
         self.con.executescript(SCHEMA)
         # Signals from before line moves were sorted by size/toll keep their own row
         self.con.execute("UPDATE signals SET tag='old (unsorted)' WHERE tag='no volume data'")
+        # One-time cleanup: multi-outcome alerts from before the "adds up to ~$1" check
+        if not self.con.execute("SELECT 1 FROM status WHERE k='alerts_cleaned'").fetchone():
+            self.con.execute("DELETE FROM alerts")
+            set_status(self.con, alerts_cleaned=1)
         self.con.commit()
         self.hist = {}        # slug -> deque of (ts, mid, volume)
         self.vol_deltas = {}  # slug -> deque of recent per-scan volume increases
