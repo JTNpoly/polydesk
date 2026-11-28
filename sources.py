@@ -1,0 +1,244 @@
+"""
+Extra information sources for the Signal Lab.
+
+Reads public prices from Kalshi and from the main (international) Polymarket
+exchange, then matches their markets to Polymarket US markets by question
+text. Read-only: nothing here trades or needs an account.
+"""
+
+import difflib
+import json
+import logging
+import re
+import time
+from datetime import datetime
+
+log = logging.getLogger("polydesk")
+
+STOP = {
+    "will", "the", "a", "an", "be", "in", "on", "by", "of", "to", "at", "for",
+    "is", "are", "and", "or", "vs", "v", "before", "after", "end", "this",
+    "with", "than", "more", "game", "market", "who", "which", "what", "does",
+    "do", "win", "wins", "winner", "yes", "no",
+}
+MONTHS = {
+    "jan": "january", "feb": "february", "mar": "march", "apr": "april",
+    "jun": "june", "jul": "july", "aug": "august", "sep": "september",
+    "sept": "september", "oct": "october", "nov": "november", "dec": "december",
+}
+
+
+def tokens(text):
+    text = (text or "").lower()
+    text = text.replace("$", " ").replace(",", "").replace("%", " pct ")
+    out = []
+    for t in re.findall(r"[a-z0-9.]+", text):
+        t = t.strip(".")
+        if not t or t in STOP:
+            continue
+        t = MONTHS.get(t, t)
+        if len(t) > 4 and t.endswith("ies"):
+            t = t[:-3] + "y"
+        elif len(t) > 3 and t.endswith("s") and not t.endswith("ss") and not t[-2].isdigit():
+            t = t[:-1]  # cuts -> cut, rates -> rate
+        out.append(t)
+    return out
+
+
+def numbers(toks):
+    return {t for t in toks if any(c.isdigit() for c in t)}
+
+
+def parse_date(s):
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def price(x):
+    if isinstance(x, dict):
+        x = x.get("value")
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v / 100.0 if v > 1.5 else v
+
+
+# --------------------------------------------------------------------------- #
+# Fetchers - each returns a list of
+#   {src, id, title, bid, ask, end, url}
+# with bid/ask being the YES price in dollars.
+# --------------------------------------------------------------------------- #
+
+def fetch_kalshi(api, max_pages=80):
+    out, cursor = [], None
+    for _ in range(max_pages):
+        params = {"status": "open", "limit": 1000, "mve_filter": "exclude"}
+        if cursor:
+            params["cursor"] = cursor
+        data = api.get("/trade-api/v2/markets", params) or {}
+        for m in data.get("markets") or []:
+            bid = price(m.get("yes_bid_dollars"))
+            ask = price(m.get("yes_ask_dollars"))
+            if bid is None:
+                bid = price(m.get("yes_bid"))
+            if ask is None:
+                ask = price(m.get("yes_ask"))
+            if bid is None or ask is None or bid <= 0 or ask >= 1 or ask < bid:
+                continue
+            title = m.get("title") or ""
+            sub = m.get("yes_sub_title") or m.get("subtitle") or ""
+            if sub and sub.lower() not in title.lower():
+                title = "%s - %s" % (title, sub)
+            out.append({
+                "src": "Kalshi", "id": m.get("ticker"), "title": title,
+                "bid": bid, "ask": ask,
+                "end": parse_date(m.get("close_time") or m.get("expected_expiration_time")),
+                "url": "https://kalshi.com/markets/%s" % (m.get("event_ticker") or m.get("ticker") or ""),
+            })
+        cursor = data.get("cursor")
+        if not cursor:
+            break
+    return out
+
+
+def fetch_poly_intl(api, max_pages=120, page=500):
+    out, offset = [], 0
+    for _ in range(max_pages):
+        data = api.get("/markets", {"active": "true", "closed": "false",
+                                    "limit": page, "offset": offset})
+        batch = data if isinstance(data, list) else (data or {}).get("markets") or []
+        for m in batch:
+            outcomes = m.get("outcomes")
+            if isinstance(outcomes, str):
+                try:
+                    outcomes = json.loads(outcomes)
+                except ValueError:
+                    outcomes = None
+            if not outcomes or [str(o).lower() for o in outcomes] != ["yes", "no"]:
+                continue  # only plain Yes/No questions, so "Yes" means the same thing
+            bid, ask = price(m.get("bestBid")), price(m.get("bestAsk"))
+            if bid is None or ask is None or bid <= 0 or ask >= 1 or ask < bid:
+                continue
+            out.append({
+                "src": "Polymarket", "id": m.get("slug") or str(m.get("id")),
+                "title": m.get("question") or "", "bid": bid, "ask": ask,
+                "end": parse_date(m.get("endDate")),
+                "url": "https://polymarket.com/market/%s" % (m.get("slug") or ""),
+            })
+        if len(batch) < page:
+            break
+        offset += page
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Matching
+# --------------------------------------------------------------------------- #
+
+class Matcher:
+    """Finds the same question on another exchange, by text similarity."""
+
+    def __init__(self, others, min_score=0.8, max_end_gap_days=3):
+        self.min_score = min_score
+        self.max_gap = max_end_gap_days * 86400
+        self.items = []
+        self.index = {}
+        self.by_id = {}
+        for o in others:
+            toks = tokens(o["title"])
+            if len(toks) < 2:
+                continue
+            item = (o, set(toks), numbers(toks), " ".join(sorted(toks)))
+            i = len(self.items)
+            self.items.append(item)
+            self.by_id[o["id"]] = i
+            for t in set(toks):
+                self.index.setdefault(t, []).append(i)
+
+    def match(self, title, end=None, slug=None):
+        if slug and slug in self.by_id:  # identical slug on both Polymarkets
+            o = self.items[self.by_id[slug]][0]
+            return o, 1.0
+        toks = tokens(title)
+        if len(toks) < 2:
+            return None, 0.0
+        tset, nums = set(toks), numbers(toks)
+        # candidates: markets sharing this title's two rarest words
+        rare = sorted(tset, key=lambda t: len(self.index.get(t, ())))[:2]
+        cands = set()
+        for t in rare:
+            ids = self.index.get(t, ())
+            if len(ids) <= 400:
+                cands.update(ids)
+        joined = " ".join(sorted(toks))
+        best, best_score, second = None, 0.0, 0.0
+        for i in cands:
+            o, oset, onums, ojoined = self.items[i]
+            if onums != nums:  # numbers (dates, prices, lines) must match exactly
+                continue
+            if end and o["end"] and abs(end - o["end"]) > self.max_gap:
+                continue
+            jac = len(tset & oset) / float(len(tset | oset))
+            if jac < 0.5:
+                continue
+            ratio = difflib.SequenceMatcher(None, joined, ojoined).ratio()
+            score = 0.6 * jac + 0.4 * ratio
+            if score > best_score:
+                best, best_score, second = o, score, best_score
+            elif score > second:
+                second = score
+        if best is None or best_score < self.min_score:
+            return None, 0.0
+        if best_score - second < 0.05:  # two look-alikes: too risky
+            return None, 0.0
+        return best, best_score
+
+
+# --------------------------------------------------------------------------- #
+# Background refresher
+# --------------------------------------------------------------------------- #
+
+class CrossMarkets:
+    """Keeps fresh Kalshi + Polymarket prices and US matches, in a thread."""
+
+    def __init__(self, cfg, api_factory):
+        self.cfg = cfg
+        self.kalshi_api = api_factory(cfg.get("kalshi_api_base", "https://api.elections.kalshi.com"))
+        self.poly_api = api_factory(cfg.get("poly_intl_api_base", "https://gamma-api.polymarket.com"))
+        self.links = {}   # us_slug -> list of (other, score)
+        self.updated = 0.0
+        self.counts = {}
+        self.errors = {}
+
+    def refresh(self, us_markets):
+        """us_markets: dict slug -> parsed US market (needs title, end)."""
+        fresh = {}
+        for name, fn, api in (("Kalshi", fetch_kalshi, self.kalshi_api),
+                              ("Polymarket", fetch_poly_intl, self.poly_api)):
+            if not self.cfg.get("use_" + name.lower(), True):
+                continue
+            t0 = time.time()
+            try:
+                others = fn(api)
+                self.errors.pop(name, None)
+            except Exception as e:
+                log.warning("%s fetch failed: %s", name, e)
+                self.errors[name] = str(e)[:200]
+                continue
+            m = Matcher(others, min_score=self.cfg.get("match_min_score", 0.8))
+            n = 0
+            for slug, us in us_markets.items():
+                o, score = m.match(us["title"], parse_date(us.get("end")), slug)
+                if o:
+                    fresh.setdefault(slug, []).append((o, score))
+                    n += 1
+            self.counts[name] = {"markets": len(others), "matched": n}
+            log.info("%s: %d markets, %d matched to Polymarket US (%.0fs)",
+                     name, len(others), n, time.time() - t0)
+        self.links = fresh
+        self.updated = time.time()

@@ -14,6 +14,7 @@ Setup takes about 20 minutes and you never write any code. You'll copy and paste
 |---|---|---|
 | **Line move** | Price moved 5¢+ within 10 minutes | **on volume**: real trading behind it. **thin**: little trading, possibly noise |
 | **Volume spike** | A much bigger burst of trading than that market usually sees (the "whale" signal) | **price moved** or **price flat** |
+| **Gap vs Kalshi / Polymarket** | The same question is priced 5¢+ differently on Kalshi or the main Polymarket exchange | **5–10¢ gap** or **10¢+ gap** (big gaps are often bad matches) |
 | **Multi-outcome** | Prices of all the outcomes in one event add up to well under or over $1 | Shown as alerts |
 
 For every line move and volume spike, the lab simulates two trades:
