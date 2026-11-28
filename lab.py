@@ -33,6 +33,11 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+try:
+    import sources
+except ImportError:  # sources.py missing: run without other exchanges
+    sources = None
 HORIZONS = [5, 60, 1440]  # minutes after a signal at which we check the price
 
 DEFAULT_CONFIG = {
@@ -52,6 +57,11 @@ DEFAULT_CONFIG = {
     "fee_coefficient": 0.07,         # taker fee per contract = coef * p * (1 - p)
     "signal_cooldown_minutes": 60,   # one signal per market per type per hour
     "settle_check_minutes": 30,      # how often to look up results for closed markets
+    "use_kalshi": True,              # compare prices with Kalshi
+    "use_polymarket": True,          # compare prices with the main Polymarket exchange
+    "gap_cents": 5,                  # other exchange disagrees by this much = signal
+    "cross_refresh_minutes": 10,     # how often to re-read the other exchanges
+    "match_min_score": 0.8,          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -281,6 +291,10 @@ CREATE TABLE IF NOT EXISTS alerts (
     ts REAL, kind TEXT, event TEXT, detail TEXT
 );
 CREATE TABLE IF NOT EXISTS status (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS links (
+    us_slug TEXT, src TEXT, other_id TEXT, other_title TEXT, url TEXT,
+    score REAL, bid REAL, ask REAL, updated REAL
+);
 """
 
 
@@ -312,6 +326,23 @@ class Lab:
         self.current = {}     # slug -> parsed market from the latest scan
         self.last_events = 0.0
         self.cycles = 0
+        self.cross = None
+        self.cross_saved = 0.0
+        if sources and (cfg["use_kalshi"] or cfg["use_polymarket"]):
+            self.cross = sources.CrossMarkets(cfg, lambda base: Api(dict(cfg, api_base=base)))
+            threading.Thread(target=self.cross_loop, daemon=True).start()
+
+    def cross_loop(self):
+        """Background: re-read Kalshi + main Polymarket and re-match every few minutes."""
+        while not self.current:
+            time.sleep(5)
+        while True:
+            start = now_ts()
+            try:
+                self.cross.refresh(dict(self.current))
+            except Exception:
+                log.exception("other-exchange refresh failed")
+            time.sleep(max(30, self.cfg["cross_refresh_minutes"] * 60 - (now_ts() - start)))
 
     # ---- one scan ------------------------------------------------------- #
     def cycle(self):
@@ -326,6 +357,7 @@ class Lab:
         n_signals = 0
         for p in parsed.values():
             n_signals += self.detect(p, t0)
+        n_signals += self.detect_gaps(parsed, t0)
         self.save_markets(parsed, t0)
         self.mark_signals(t0)
         self.settle_closed(t0)
@@ -398,6 +430,44 @@ class Lab:
                     made += 1
         vd.append(vol_step)
         return made
+
+    def detect_gaps(self, parsed, t):
+        """3) Price gap: Kalshi or the main Polymarket prices the same question differently."""
+        cx = self.cross
+        if not cx or not cx.updated:
+            return 0
+        if cx.updated != self.cross_saved:
+            self.save_links(cx, t)
+        if t - cx.updated > self.cfg["cross_refresh_minutes"] * 60 * 3:
+            return 0  # other prices too old to trust
+        made = 0
+        max_spread = self.cfg["max_spread_cents"]
+        for slug, links in cx.links.items():
+            p = parsed.get(slug)
+            if not p or (p["ask"] - p["bid"]) * 100 > max_spread:
+                continue
+            for o, score in links:
+                if (o["ask"] - o["bid"]) * 100 > max_spread:
+                    continue
+                gap = ((o["bid"] + o["ask"]) / 2.0 - p["mid"]) * 100
+                if abs(gap) < self.cfg["gap_cents"]:
+                    continue
+                tag = "10c+ gap" if abs(gap) >= 10 else "%d-10c gap" % self.cfg["gap_cents"]
+                if self.fire(p, t, "gap vs " + o["src"], tag, 1 if gap > 0 else -1, gap, 0.0):
+                    made += 1
+        return made
+
+    def save_links(self, cx, t):
+        rows = []
+        for slug, links in cx.links.items():
+            for o, score in links:
+                rows.append((slug, o["src"], o["id"], o["title"], o["url"], round(score, 3),
+                             o["bid"], o["ask"], cx.updated))
+        self.con.execute("DELETE FROM links")
+        self.con.executemany("INSERT INTO links VALUES (?,?,?,?,?,?,?,?,?)", rows)
+        set_status(self.con, cross=json.dumps({"counts": cx.counts, "errors": cx.errors,
+                                               "updated": cx.updated}))
+        self.cross_saved = cx.updated
 
     def fire(self, p, t, kind, tag, direction, move_c, vol_delta):
         key = (p["slug"], kind)
@@ -679,6 +749,38 @@ def render_dashboard(cfg):
         else:
             out.append("<p class='muted'>No signals yet. Line moves need at least %d minutes of history.</p>"
                        % cfg["move_window_minutes"])
+
+        out.append("<h2>Other exchanges</h2>")
+        cross = json.loads(st["cross"]) if st.get("cross") else None
+        if not cross:
+            out.append("<p class='muted'>Reading Kalshi and the main Polymarket... first results in about 10 minutes.</p>")
+        else:
+            bits = []
+            for name in ("Kalshi", "Polymarket"):
+                c = cross["counts"].get(name)
+                if name in cross["errors"]:
+                    bits.append("%s: <span class='neg'>error</span> (%s)" % (name, esc(cross["errors"][name])))
+                elif c:
+                    bits.append("%s: %s markets read, <b>%s matched</b> to Polymarket US" % (
+                        name, "{:,}".format(c["markets"]), "{:,}".format(c["matched"])))
+            out.append("<p class='muted'>%s &middot; updated %s</p>" % (" &middot; ".join(bits), esc(iso(cross["updated"]))))
+            gaps = con.execute(
+                "SELECT l.*, m.title AS us_title, m.bid AS us_bid, m.ask AS us_ask FROM links l "
+                "JOIN markets m ON m.slug=l.us_slug AND m.open=1 "
+                "ORDER BY ABS((l.bid+l.ask)/2 - (m.bid+m.ask)/2) DESC LIMIT 30").fetchall()
+            if gaps:
+                out.append("<div class='note'>Biggest price differences for the same question. "
+                           "Check that the two questions really match: a big gap is often a bad match, not free money.</div>")
+                out.append("<table><tr><th>Polymarket US</th><th class='n'>US price</th><th>Other exchange</th>"
+                           "<th class='n'>Their price</th><th class='n'>Gap &cent;</th><th class='n'>Match</th></tr>")
+                for g in gaps:
+                    us_mid = (g["us_bid"] + g["us_ask"]) / 2 * 100
+                    o_mid = (g["bid"] + g["ask"]) / 2 * 100
+                    out.append("<tr><td>%s</td><td class='n'>%.0f&cent;</td><td>%s: <a href='%s' style='color:#8ab4f8'>%s</a></td>"
+                               "<td class='n'>%.0f&cent;</td><td class='n %s'>%+.0f</td><td class='n'>%.0f%%</td></tr>" % (
+                                   esc(g["us_title"]), us_mid, esc(g["src"]), esc(g["url"]), esc(g["other_title"]),
+                                   o_mid, cls(o_mid - us_mid), o_mid - us_mid, g["score"] * 100))
+                out.append("</table>")
 
         out.append("<h2>Multi-outcome alerts</h2>")
         al = con.execute("SELECT * FROM alerts ORDER BY ts DESC LIMIT 30").fetchall()
