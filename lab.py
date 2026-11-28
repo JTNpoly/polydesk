@@ -200,27 +200,44 @@ class Api:
                 time.sleep(2 * (attempt + 1))
         raise RuntimeError("API unreachable: " + url)
 
-    def all_open_markets(self, page_size, progress=None):
-        out, offset, seen = [], 0, set()
-        for page in range(300):  # safety cap
+    def all_open_markets(self, page_size, progress=None, parse=None):
+        """
+        Page through every open market. If `parse` is given, each market is
+        shrunk to the few fields we need right away, so memory stays small
+        (the full market objects are large). Returns (markets, raw_count).
+        """
+        out, offset, seen, raw_count = [], 0, set(), 0
+        for page in range(400):  # safety cap
             data = self.get("/v1/markets", {
                 "active": "true", "closed": "false",
                 "limit": page_size, "offset": offset,
             })
             batch = (data or {}).get("markets") or []
-            new = [m for m in batch if m.get("slug") and m.get("slug") not in seen]
-            if batch and not new:
+            data = None
+            n_batch, n_new = len(batch), 0
+            for m in batch:
+                slug = m.get("slug")
+                if not slug or slug in seen:
+                    continue
+                seen.add(slug)
+                n_new += 1
+                raw_count += 1
+                if parse:
+                    p = parse(m)
+                    if p:
+                        out.append(p)
+                else:
+                    out.append(m)
+            batch = None
+            if n_batch and not n_new:
                 log.warning("market list repeated itself at offset %d - stopping there", offset)
                 break
-            for m in new:
-                seen.add(m["slug"])
-            out.extend(new)
             if progress and page % 5 == 0:
-                progress(len(out))
-            if not batch:
+                progress(raw_count)
+            if not n_batch:
                 break
-            offset += len(batch)  # the server may cap page size below what we asked for
-        return out
+            offset += n_batch  # the server may cap page size below what we asked for
+        return out, raw_count
 
     def open_events(self, page_size):
         out, offset = [], 0
@@ -362,12 +379,9 @@ class Lab:
             self.con.commit()
             log.info("scan in progress: %d markets read", n)
 
-        raw = self.api.all_open_markets(self.cfg["page_size"], progress)
-        parsed = {}
-        for m in raw:
-            p = parse_market(m)
-            if p:
-                parsed[p["slug"]] = p
+        plist, raw_count = self.api.all_open_markets(self.cfg["page_size"], progress, parse_market)
+        parsed = {p["slug"]: p for p in plist}
+        plist = None
         self.current = parsed
         n_signals = 0
         for p in parsed.values():
@@ -383,13 +397,13 @@ class Lab:
             except Exception as e:  # events endpoint is optional
                 log.warning("multi-outcome check skipped: %s", e)
         self.cycles += 1
-        set_status(self.con, last_cycle=t0, markets_raw=len(raw),
+        set_status(self.con, last_cycle=t0, markets_raw=raw_count,
                    markets_tracked=len(parsed), cycle_seconds=round(now_ts() - t0, 1),
                    api_requests=self.api.requests, api_errors=self.api.errors,
                    cycles=self.cycles, last_error="", scan_progress="")
         self.con.commit()
         log.info("scan: %d markets (%d usable), %d new signals, %.1fs",
-                 len(raw), len(parsed), n_signals, now_ts() - t0)
+                 raw_count, len(parsed), n_signals, now_ts() - t0)
 
     # ---- detectors -------------------------------------------------------- #
     def detect(self, p, t):
@@ -854,7 +868,10 @@ def make_handler(cfg):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # browser closed the page early; harmless
 
     return Handler
 

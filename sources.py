@@ -74,10 +74,10 @@ def price(x):
 # with bid/ask being the YES price in dollars.
 # --------------------------------------------------------------------------- #
 
-def fetch_kalshi(api, max_pages=80):
+def fetch_kalshi(api, max_pages=160):
     out, cursor = [], None
     for _ in range(max_pages):
-        params = {"status": "open", "limit": 1000, "mve_filter": "exclude"}
+        params = {"status": "open", "limit": 500, "mve_filter": "exclude"}
         if cursor:
             params["cursor"] = cursor
         data = api.get("/trade-api/v2/markets", params) or {}
