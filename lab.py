@@ -200,18 +200,26 @@ class Api:
                 time.sleep(2 * (attempt + 1))
         raise RuntimeError("API unreachable: " + url)
 
-    def all_open_markets(self, page_size):
-        out, offset = [], 0
-        for _ in range(500):  # safety cap
+    def all_open_markets(self, page_size, progress=None):
+        out, offset, seen = [], 0, set()
+        for page in range(300):  # safety cap
             data = self.get("/v1/markets", {
                 "active": "true", "closed": "false",
                 "limit": page_size, "offset": offset,
             })
             batch = (data or {}).get("markets") or []
-            out.extend(batch)
-            if len(batch) < page_size:
+            new = [m for m in batch if m.get("slug") and m.get("slug") not in seen]
+            if batch and not new:
+                log.warning("market list repeated itself at offset %d - stopping there", offset)
                 break
-            offset += page_size
+            for m in new:
+                seen.add(m["slug"])
+            out.extend(new)
+            if progress and page % 5 == 0:
+                progress(len(out))
+            if not batch:
+                break
+            offset += len(batch)  # the server may cap page size below what we asked for
         return out
 
     def open_events(self, page_size):
@@ -347,7 +355,14 @@ class Lab:
     # ---- one scan ------------------------------------------------------- #
     def cycle(self):
         t0 = now_ts()
-        raw = self.api.all_open_markets(self.cfg["page_size"])
+
+        def progress(n):
+            set_status(self.con, scan_progress="%d markets read so far (%s)" % (n, iso(now_ts())),
+                       api_requests=self.api.requests, api_errors=self.api.errors)
+            self.con.commit()
+            log.info("scan in progress: %d markets read", n)
+
+        raw = self.api.all_open_markets(self.cfg["page_size"], progress)
         parsed = {}
         for m in raw:
             p = parse_market(m)
@@ -371,7 +386,7 @@ class Lab:
         set_status(self.con, last_cycle=t0, markets_raw=len(raw),
                    markets_tracked=len(parsed), cycle_seconds=round(now_ts() - t0, 1),
                    api_requests=self.api.requests, api_errors=self.api.errors,
-                   cycles=self.cycles, last_error="")
+                   cycles=self.cycles, last_error="", scan_progress="")
         self.con.commit()
         log.info("scan: %d markets (%d usable), %d new signals, %.1fs",
                  len(raw), len(parsed), n_signals, now_ts() - t0)
@@ -708,6 +723,8 @@ def render_dashboard(cfg):
             "<span class='pos'>running</span>" if healthy else "<span class='neg'>not scanning</span>",
             esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
         out.append("</header><main>")
+        if st.get("scan_progress") and not healthy:
+            out.append("<div class='note'>Scanning: %s</div>" % esc(st["scan_progress"]))
         if st.get("last_error"):
             out.append("<div class='err'>Last error: %s</div>" % esc(st["last_error"]))
 
