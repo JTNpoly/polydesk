@@ -358,7 +358,12 @@ class Lab:
             return 0
 
         spread_c = (p["ask"] - p["bid"]) * 100
-        if p["volume"] < cfg["min_volume"] or spread_c > cfg["max_spread_cents"]:
+        has_volume = p["volume"] > 0
+        # Polymarket US often reports volume 0 in the market list, so only
+        # apply the volume filter when a real number is available.
+        if has_volume and p["volume"] < cfg["min_volume"]:
+            return 0
+        if spread_c > cfg["max_spread_cents"]:
             return 0
 
         made = 0
@@ -370,7 +375,10 @@ class Lab:
         move_c = (p["mid"] - start[1]) * 100
         if abs(move_c) >= cfg["move_threshold_cents"]:
             vol_in_window = max(0.0, p["volume"] - start[2])
-            tag = "on volume" if vol_in_window >= cfg["on_volume_min"] else "thin"
+            if not has_volume:
+                tag = "no volume data"
+            else:
+                tag = "on volume" if vol_in_window >= cfg["on_volume_min"] else "thin"
             if self.fire(p, t, "line move", tag, 1 if move_c > 0 else -1,
                          move_c, vol_in_window):
                 made += 1
