@@ -66,7 +66,8 @@ DEFAULT_CONFIG = {
     "match_min_score": 0.75,
     "paper_start_cash": 1500,        # pretend wallet starting balance
     "paper_stake": 25,               # pretend dollars per trade
-    "paper_max_open_per_bot": 15,    # most trades one bot can have open at once          # how similar two questions must be to count as the same
+    "paper_max_open_per_bot": 15,    # most trades one bot can have open at once
+    "paper_max_per_game": 2,         # most open trades one bot can have on the same game/event          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -441,6 +442,14 @@ class Lab:
             return "%s - %s" % (ev, title)
         return title
 
+    def game_of(self, slug):
+        """Which game/event a market belongs to, so bots don't pile onto one game."""
+        ev = self.event_slugs.get(slug)
+        if ev:
+            return ev
+        title = self.full_title(slug, self.current.get(slug, {}).get("title", slug))
+        return title.split(" - ")[0].lower()
+
     def market_url(self, slug):
         ev = self.event_slugs.get(slug)
         if ev:
@@ -504,7 +513,7 @@ class Lab:
         settles = {r["slug"]: r["settle"] for r in self.con.execute(
             "SELECT m.slug, m.settle FROM markets m JOIN paper_positions p ON p.slug=m.slug "
             "WHERE p.status='open' AND m.settle IS NOT NULL")}
-        self.paper.update(parsed, t0, self.full_title, self.market_url, settles)
+        self.paper.update(parsed, t0, self.full_title, self.market_url, settles, self.game_of)
         if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:
             self.last_events = t0
             try:
@@ -637,7 +646,7 @@ class Lab:
         log.info("SIGNAL %s (%s) %+.1fc  %s", kind, tag, move_c, p["title"][:70])
         try:
             self.paper.on_signal(kind, tag, direction, p, t, self.full_title(p["slug"], p["title"]),
-                                 self.market_url(p["slug"]), target)
+                                 self.market_url(p["slug"]), target, self.game_of(p["slug"]))
         except Exception:
             log.exception("paper bots failed on a signal")
         return True
@@ -911,12 +920,12 @@ def render_wallet(con):
     if not start:
         return "<h2>Pretend wallet</h2><p class='muted'>Starting up...</p>"
     start = start[0]
-    cash = con.execute("SELECT v FROM paper_wallet WHERE k='cash'").fetchone()[0]
+    cash = con.execute("SELECT COALESCE(SUM(v),0) FROM paper_wallet WHERE k LIKE 'cash:%'").fetchone()[0]
     held = con.execute("SELECT COALESCE(SUM(qty*mark_px),0), COUNT(*) FROM paper_positions "
                        "WHERE status='open'").fetchone()
     equity = cash + held[0]
     pnl = equity - start
-    out.append("<h2>Pretend wallet</h2>")
+    out.append("<h2>Pretend wallet (all bots together)</h2>")
     out.append("<div class='cards'>")
     for k, v, c in (("Wallet value", "$" + "{:,.2f}".format(equity), ""),
                     ("Profit / loss", "%s$%s (%+.1f%%)" % ("+" if pnl >= 0 else "-", "{:,.2f}".format(abs(pnl)),
@@ -928,21 +937,27 @@ def render_wallet(con):
     pts = [(r[0], r[1]) for r in con.execute("SELECT ts, equity FROM paper_equity ORDER BY ts")]
     out.append(equity_svg(pts[-2000:], start))
 
-    out.append("<h2>Bots</h2><table><tr><th>Bot</th><th>Job card</th><th class='n'>Open</th>"
-               "<th class='n'>Finished</th><th class='n'>Win %</th><th class='n'>Profit (finished)</th>"
-               "<th class='n'>Profit (open, if sold now)</th></tr>")
+    out.append("<h2>Bots</h2><p class='muted'>Each bot has its own pretend wallet, like separate players at a table, "
+               "so their bets never cancel each other out.</p>")
+    out.append("<table><tr><th>Bot</th><th>Job card</th><th class='n'>Its wallet</th><th class='n'>Profit / loss</th>"
+               "<th class='n'>Open</th><th class='n'>Finished</th><th class='n'>Win %</th></tr>")
+    ranked = []
     for bot, job in paper.BOTS.items():
+        b_start = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("start:" + bot,)).fetchone()
+        b_cash = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone()
+        if not b_start or not b_cash:
+            continue
         r = con.execute(
             "SELECT SUM(status='open'), SUM(status='closed'), SUM(status='closed' AND pnl>0), "
-            "COALESCE(SUM(CASE WHEN status='closed' THEN pnl END),0), "
-            "COALESCE(SUM(CASE WHEN status='open' THEN qty*mark_px - cost END),0) "
+            "COALESCE(SUM(CASE WHEN status='open' THEN qty*mark_px END),0) "
             "FROM paper_positions WHERE bot=?", (bot,)).fetchone()
-        n_open, n_closed, wins, real, unreal = (r[0] or 0), (r[1] or 0), (r[2] or 0), r[3], r[4]
-        out.append("<tr><td><b>%s</b></td><td class='muted'>%s</td><td class='n'>%d</td><td class='n'>%d</td>"
-                   "<td class='n'>%s</td><td class='n %s'>%+.2f</td><td class='n %s'>%+.2f</td></tr>" % (
-                       bot, esc(job), n_open, n_closed,
-                       ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-",
-                       cls(real), real, cls(unreal), unreal))
+        value = b_cash[0] + r[3]
+        ranked.append((value - b_start[0], bot, job, b_start[0], value, r[0] or 0, r[1] or 0, r[2] or 0))
+    for b_pnl, bot, job, b_start, value, n_open, n_closed, wins in sorted(ranked, reverse=True):
+        out.append("<tr><td><b>%s</b></td><td class='muted'>%s</td><td class='n'>$%s</td>"
+                   "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td></tr>" % (
+                       bot, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
+                       n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-"))
     out.append("</table>")
 
     rows = con.execute("SELECT * FROM paper_positions WHERE status='open' ORDER BY opened_ts DESC LIMIT 60").fetchall()
