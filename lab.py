@@ -62,7 +62,7 @@ DEFAULT_CONFIG = {
     "use_polymarket": True,          # compare prices with the main Polymarket exchange
     "gap_cents": 5,                  # other exchange disagrees by this much = signal
     "cross_refresh_minutes": 10,     # how often to re-read the other exchanges
-    "match_min_score": 0.8,          # how similar two questions must be to count as the same
+    "match_min_score": 0.75,          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -264,6 +264,9 @@ class Api:
         return self.get("/v1/market/slug/%s" % urllib.parse.quote(slug))
 
 
+RECORD_RE = __import__("re").compile(r"^\d+(-\d+){1,2}$")  # team records like 10-2-2
+
+
 def parse_market(m):
     """Pull the fields we need out of one market object. Returns None if unusable."""
     slug = m.get("slug")
@@ -274,8 +277,8 @@ def parse_market(m):
     if bid is None or ask is None or bid <= 0 or ask >= 1 or ask < bid:
         return None
     title = m.get("question") or m.get("title") or slug
-    sub = m.get("subtitle")
-    if sub and sub not in title:
+    sub = (m.get("subtitle") or "").strip()
+    if sub and sub not in title and not RECORD_RE.match(sub):
         title = "%s - %s" % (title, sub)
     return {
         "slug": slug,
@@ -354,12 +357,26 @@ class Lab:
         self.cooldown = {}    # (slug, kind) -> ts of last signal
         self.current = {}     # slug -> parsed market from the latest scan
         self.last_events = 0.0
+        self.event_titles = {}  # market slug -> its event's title
         self.cycles = 0
         self.cross = None
         self.cross_saved = 0.0
         if sources and (cfg["use_kalshi"] or cfg["use_polymarket"]):
             self.cross = sources.CrossMarkets(cfg, lambda base: Api(dict(cfg, api_base=base)))
             threading.Thread(target=self.cross_loop, daemon=True).start()
+
+    def match_view(self):
+        """US markets with the event's title added, so short names like
+        'Giannis Antetokounmpo' become 'NBA Players to Average 30+ PPG - Giannis Antetokounmpo'."""
+        out = {}
+        et = self.event_titles
+        for slug, p in list(self.current.items()):
+            title = p["title"]
+            ev = et.get(slug)
+            if ev and ev.lower() not in title.lower():
+                title = "%s - %s" % (ev, title)
+            out[slug] = {"title": title, "end": p.get("end")}
+        return out
 
     def cross_loop(self):
         """Background: re-read Kalshi + main Polymarket and re-match every few minutes."""
@@ -368,7 +385,7 @@ class Lab:
         while True:
             start = now_ts()
             try:
-                self.cross.refresh(dict(self.current))
+                self.cross.refresh(self.match_view())
             except Exception:
                 log.exception("other-exchange refresh failed")
             time.sleep(max(30, self.cfg["cross_refresh_minutes"] * 60 - (now_ts() - start)))
@@ -530,6 +547,12 @@ class Lab:
         events = self.api.open_events(self.cfg["page_size"])
         gap = self.cfg["sum_gap_cents"] / 100.0
         found = 0
+        titles = {}
+        for ev in events:
+            for m in ev.get("markets") or []:
+                if m.get("slug") and ev.get("title"):
+                    titles[m["slug"]] = ev["title"]
+        self.event_titles = titles
         for ev in events:
             mkts = ev.get("markets") or []
             if len(mkts) < 3:
@@ -544,6 +567,9 @@ class Lab:
                 bids += cur["bid"]
             if not ok:
                 continue
+            mids = (asks + bids) / 2.0
+            if not (0.85 <= mids <= 1.15):
+                continue  # outcomes aren't one-winner-only, so the $1 rule doesn't apply
             name = ev.get("title") or ev.get("slug") or "?"
             if asks < 1 - gap:
                 detail = "Buying every outcome costs $%.2f (< $1). %d outcomes." % (asks, len(mkts))

@@ -106,13 +106,21 @@ def fetch_kalshi(api, max_pages=160):
     return out
 
 
-def fetch_poly_intl(api, max_pages=120, page=500):
-    out, offset = [], 0
+def fetch_poly_intl(api, max_pages=200, page=500):
+    out, offset, seen = [], 0, set()
     for _ in range(max_pages):
         data = api.get("/markets", {"active": "true", "closed": "false",
                                     "limit": page, "offset": offset})
         batch = data if isinstance(data, list) else (data or {}).get("markets") or []
+        if not batch:
+            break
+        fresh = 0
         for m in batch:
+            key = m.get("slug") or str(m.get("id"))
+            if key in seen:
+                continue
+            seen.add(key)
+            fresh += 1
             outcomes = m.get("outcomes")
             if isinstance(outcomes, str):
                 try:
@@ -130,9 +138,9 @@ def fetch_poly_intl(api, max_pages=120, page=500):
                 "end": parse_date(m.get("endDate")),
                 "url": "https://polymarket.com/market/%s" % (m.get("slug") or ""),
             })
-        if len(batch) < page:
-            break
-        offset += page
+        if not fresh:
+            break  # the server is repeating itself
+        offset += len(batch)  # the server may return fewer than we asked for
     return out
 
 
@@ -143,7 +151,7 @@ def fetch_poly_intl(api, max_pages=120, page=500):
 class Matcher:
     """Finds the same question on another exchange, by text similarity."""
 
-    def __init__(self, others, min_score=0.8, max_end_gap_days=3):
+    def __init__(self, others, min_score=0.75, max_end_gap_days=3):
         self.min_score = min_score
         self.max_gap = max_end_gap_days * 86400
         self.items = []
@@ -169,7 +177,10 @@ class Matcher:
             return None, 0.0
         tset, nums = set(toks), numbers(toks)
         # candidates: markets sharing this title's two rarest words
-        rare = sorted(tset, key=lambda t: len(self.index.get(t, ())))[:2]
+        known = [t for t in tset if t in self.index]  # words the other site also uses
+        if len(known) < 2:
+            return None, 0.0
+        rare = sorted(known, key=lambda t: len(self.index[t]))[:3]
         cands = set()
         for t in rare:
             ids = self.index.get(t, ())
@@ -183,11 +194,13 @@ class Matcher:
                 continue
             if end and o["end"] and abs(end - o["end"]) > self.max_gap:
                 continue
-            jac = len(tset & oset) / float(len(tset | oset))
-            if jac < 0.5:
+            inter = len(tset & oset)
+            jac = inter / float(len(tset | oset))
+            if jac < 0.4:
                 continue
+            contain = inter / float(min(len(tset), len(oset)))
             ratio = difflib.SequenceMatcher(None, joined, ojoined).ratio()
-            score = 0.6 * jac + 0.4 * ratio
+            score = 0.7 * contain + 0.3 * ratio
             if score > best_score:
                 best, best_score, second = o, score, best_score
             elif score > second:
@@ -230,7 +243,7 @@ class CrossMarkets:
                 log.warning("%s fetch failed: %s", name, e)
                 self.errors[name] = str(e)[:200]
                 continue
-            m = Matcher(others, min_score=self.cfg.get("match_min_score", 0.8))
+            m = Matcher(others, min_score=self.cfg.get("match_min_score", 0.75))
             n = 0
             for slug, us in us_markets.items():
                 o, score = m.match(us["title"], parse_date(us.get("end")), slug)
