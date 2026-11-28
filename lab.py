@@ -44,7 +44,7 @@ DEFAULT_CONFIG = {
     "api_base": "https://gateway.polymarket.us",
     "poll_seconds": 60,              # how often to scan all markets
     "page_size": 200,                # markets per API request
-    "max_requests_per_second": 5,    # stay well under the public rate limit
+    "max_requests_per_second": 10,   # public limit is 20/second per server
     "move_window_minutes": 10,       # line-move lookback window
     "move_threshold_cents": 5,       # a move this big inside the window = signal
     "min_volume": 1000,              # ignore markets with less lifetime volume
@@ -375,6 +375,7 @@ class Lab:
 
         def progress(n):
             set_status(self.con, scan_progress="%d markets read so far (%s)" % (n, iso(now_ts())),
+                       scan_progress_ts=now_ts(),
                        api_requests=self.api.requests, api_errors=self.api.errors)
             self.con.commit()
             log.info("scan in progress: %d markets read", n)
@@ -727,17 +728,28 @@ def render_dashboard(cfg):
         st = {r["k"]: r["v"] for r in con.execute("SELECT k, v FROM status")}
         last = float(st["last_cycle"]) if st.get("last_cycle") else None
         age = (now_ts() - last) if last else None
-        healthy = age is not None and age < cfg["poll_seconds"] * 3
+        cycle_s = float(st.get("cycle_seconds") or 0)
+        prog_ts = float(st["scan_progress_ts"]) if st.get("scan_progress_ts") else 0
+        # Healthy if a scan finished recently (allowing for long scans),
+        # or a scan in progress reported back within the last 3 minutes.
+        finished_ok = age is not None and age < max(cfg["poll_seconds"] * 3, cycle_s * 2 + 120)
+        progressing = bool(st.get("scan_progress")) and now_ts() - prog_ts < 180
+        healthy = finished_ok or progressing
+        if finished_ok:
+            state = "<span class='pos'>running</span>"
+        elif progressing:
+            state = "<span class='pos'>scanning</span>"
+        else:
+            state = "<span class='neg'>not scanning</span>"
         out = ["<!doctype html><html><head><meta charset='utf-8'>",
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
                "<meta http-equiv='refresh' content='60'><title>Poly Desk - Signal Lab</title>",
                "<style>%s</style></head><body>" % CSS]
         out.append("<header><h1>Poly Desk &middot; Signal Lab</h1>")
         out.append("<span class='muted'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>" % (
-            "<span class='pos'>running</span>" if healthy else "<span class='neg'>not scanning</span>",
-            esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
+            state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
         out.append("</header><main>")
-        if st.get("scan_progress") and not healthy:
+        if st.get("scan_progress"):
             out.append("<div class='note'>Scanning: %s</div>" % esc(st["scan_progress"]))
         if st.get("last_error"):
             out.append("<div class='err'>Last error: %s</div>" % esc(st["last_error"]))
