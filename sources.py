@@ -28,6 +28,29 @@ MONTHS = {
 }
 
 
+# Words that change WHAT the bet is. If one question says "semifinal" and the
+# other says "playoff", or "champion" vs "make the title game", they're different
+# bets even if everything else matches. These must agree exactly.
+STAGE = {
+    "semifinal": "semifinal", "semi": "semifinal", "quarterfinal": "quarterfinal", "final": "final",
+    "game": "game", "champion": "win", "winner": "win", "conference": "conference",
+    "eastern": "conference", "western": "conference", "east": "conference", "west": "conference",
+    "division": "division", "mvp": "mvp", "nominee": "nominee", "nomination": "nominee",
+    "nominated": "nominee", "round": "round", "top": "top", "relegated": "relegated",
+    "relegation": "relegated", "promoted": "promoted", "promotion": "promoted",
+}
+
+
+def stage_words(text):
+    out = set()
+    for w in re.findall(r"[a-z]+", (text or "").lower()):
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if w in STAGE:
+            out.add(STAGE[w])
+    return out
+
+
 def tokens(text):
     text = (text or "").lower()
     text = text.replace("$", " ").replace(",", "").replace("%", " pct ")
@@ -175,7 +198,7 @@ class Matcher:
             toks = tokens(o["title"])
             if len(toks) < 2:
                 continue
-            item = (o, set(toks), numbers(toks), " ".join(sorted(toks)))
+            item = (o, set(toks), numbers(toks), " ".join(sorted(toks)), stage_words(o["title"]))
             i = len(self.items)
             self.items.append(item)
             self.by_id[o["id"]] = i
@@ -185,11 +208,13 @@ class Matcher:
     def match(self, title, end=None, slug=None):
         if slug and slug in self.by_id:  # identical slug on both Polymarkets
             o = self.items[self.by_id[slug]][0]
-            return o, 1.0
+            if stage_words(o["title"]) == stage_words(title):
+                return o, 1.0
         toks = tokens(title)
         if len(set(toks)) < 3:  # too short to know what the question is
             return None, 0.0
         tset, nums = set(toks), numbers(toks)
+        stages = stage_words(title)
         # candidates: markets sharing this title's two rarest words
         known = [t for t in tset if t in self.index]  # words the other site also uses
         if len(known) < 2:
@@ -203,8 +228,10 @@ class Matcher:
         joined = " ".join(sorted(toks))
         best, best_score, second = None, 0.0, 0.0
         for i in cands:
-            o, oset, onums, ojoined = self.items[i]
+            o, oset, onums, ojoined, ostages = self.items[i]
             if onums != nums:  # numbers (dates, prices, lines) must match exactly
+                continue
+            if ostages != stages:  # semifinal vs playoff, champion vs title game...
                 continue
             if end and o["end"] and abs(end - o["end"]) > self.max_gap:
                 continue
