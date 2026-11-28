@@ -267,6 +267,24 @@ class Api:
 RECORD_RE = __import__("re").compile(r"^\d+(-\d+){1,2}$")  # team records like 10-2-2
 
 
+def _subject_name(m):
+    subj = m.get("subject")
+    if isinstance(subj, dict):
+        for k in ("displayName", "name"):
+            if subj.get(k):
+                return str(subj[k]).strip()
+    for side in m.get("marketSides") or []:
+        if isinstance(side, dict) and side.get("long"):
+            team = side.get("team")
+            if isinstance(team, dict) and team.get("name"):
+                return str(team["name"]).strip()
+            if side.get("description"):
+                d = str(side["description"]).strip()
+                if d.lower() not in ("yes", "no", "long", "short"):
+                    return d
+    return ""
+
+
 def parse_market(m):
     """Pull the fields we need out of one market object. Returns None if unusable."""
     slug = m.get("slug")
@@ -280,6 +298,13 @@ def parse_market(m):
     sub = (m.get("subtitle") or "").strip()
     if sub and sub not in title and not RECORD_RE.match(sub):
         title = "%s - %s" % (title, sub)
+    # Who/what this market is about (team or player), which Polymarket US
+    # sometimes keeps outside the title - e.g. "MLS Champion" + "Inter Miami"
+    who = _subject_name(m)
+    if who and who.lower() not in title.lower():
+        title = "%s - %s" % (title, who)
+    if sub and RECORD_RE.match(sub) and not who:
+        title = "%s (%s)" % (title, sub)  # no name found: keep the record so markets stay distinguishable
     return {
         "slug": slug,
         "title": title,
