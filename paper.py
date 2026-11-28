@@ -9,6 +9,7 @@ Each bot has a "job card": a simple rule saying when to buy and when to sell.
 """
 
 import logging
+import re
 import time
 from datetime import datetime
 
@@ -30,12 +31,17 @@ CREATE TABLE IF NOT EXISTS paper_equity (ts REAL PRIMARY KEY, equity REAL, cash 
 """
 
 BOTS = {
-    "Momentum": "A price jumped 10c+ and the toll is cheap: bet it keeps going. Sells after 1 hour.",
+    "Momentum": "A price jumped 10c+ (and at least 3x the toll), toll is 1c, not a live game: "
+                "bet it keeps going. Sells after 1 hour.",
     "Snapback": "Same jump: bet it bounces back. Sells after 1 hour.",
-    "Copycat": "Kalshi or main Polymarket prices it 5c+ differently: bet Polymarket US catches up. "
-               "Sells when the gap closes or after 1 day.",
-    "Favorites": "Priced 85-95c and ends within 3 days: buy the likely winner. Holds until the market ends.",
+    "Copycat": "Kalshi or main Polymarket prices it 5c+ differently (more than the toll), toll is 1c: "
+               "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
+    "Favorites": "Priced 85-95c, toll is 1c, ends within 3 days, not a live game: buy the likely winner. "
+                 "Holds until the market ends.",
 }
+
+
+LIVE_WORDS = re.compile(r"\b(quarter|half|halftime|period|inning|innings|next score|next goal|live)\b", re.I)
 
 
 def fee(price, coef):
@@ -129,6 +135,20 @@ class PaperDesk:
         log.info("PAPER %s bought %d %s @ %.2f  %s", bot, qty, side, price, (title or p["title"])[:60])
         return True
 
+    def is_live(self, p, title, t):
+        """True for games being played right now: their prices swing wildly."""
+        if not self.cfg.get("paper_skip_live", True):
+            return False
+        if LIVE_WORDS.search(title or ""):
+            return True
+        start = parse_ts(p.get("game_start"))
+        return bool(start and start <= t <= start + 5 * 3600)
+
+    def toll_cents(self, p):
+        """Buy/sell gap plus a fee on the way in and out, in cents per contract."""
+        coef = p.get("fee_coef") if p.get("fee_coef") is not None else self.cfg.get("fee_coefficient", 0.07)
+        return (p["ask"] - p["bid"]) * 100 + 2 * fee(p["mid"], coef) * 100
+
     @staticmethod
     def _mark(p, side):
         """What one contract could be sold for right now."""
@@ -145,15 +165,25 @@ class PaperDesk:
                  pos["title"][:50], px, pnl, why)
 
     # ---- bots: reacting to signals ---------------------------------------- #
-    def on_signal(self, kind, tag, direction, p, t, title, url, gap_target=None, game=None):
-        if direction == 0:
+    def on_signal(self, kind, tag, direction, p, t, title, url, gap_target=None, game=None, move_c=0.0):
+        if direction == 0 or self.is_live(p, title, t):
             return
+        spread_c = (p["ask"] - p["bid"]) * 100
+        if spread_c > self.cfg.get("paper_max_toll_cents", 1) + 0.01:
+            return  # toll too big: it eats the profit
+        toll = self.toll_cents(p)
         follow = "YES" if direction > 0 else "NO"
         fade = "NO" if direction > 0 else "YES"
-        if kind == "line move" and tag.startswith("big move, cheap toll"):
-            self.buy("Momentum", p, follow, 3600, "big jump, betting it keeps going", t, title, url, game)
-            self.buy("Snapback", p, fade, 3600, "big jump, betting it bounces back", t, title, url, game)
-        elif kind.startswith("gap vs") and (p["ask"] - p["bid"]) <= 0.0301:
+        if kind == "line move" and not tag.startswith("jumped to 50c"):
+            if abs(move_c) < max(10.0, 3 * toll):
+                return  # the move must be big enough to pay the toll several times over
+            self.buy("Momentum", p, follow, 3600, "jumped %+.0fc, betting it keeps going" % move_c,
+                     t, title, url, game)
+            self.buy("Snapback", p, fade, 3600, "jumped %+.0fc, betting it bounces back" % move_c,
+                     t, title, url, game)
+        elif kind.startswith("gap vs"):
+            if abs(move_c) < toll + 2:
+                return  # the gap must be bigger than the toll
             why = "%s: %s" % (kind, tag)
             if gap_target is not None:
                 why += " (their price %.0fc)|target=%.4f" % (gap_target * 100, gap_target)
@@ -197,9 +227,12 @@ class PaperDesk:
                 end = parse_ts(p.get("end"))
                 if not end or not (t < end <= soon):
                     continue
-                if 0.85 <= p["ask"] <= 0.95 and (p["ask"] - p["bid"]) <= 0.0201:
+                title = full_title(slug, p["title"])
+                if self.is_live(p, title, t):
+                    continue
+                if 0.85 <= p["ask"] <= 0.95 and (p["ask"] - p["bid"]) * 100 <= self.cfg.get("paper_max_toll_cents", 1) + 0.01:
                     if self.buy("Favorites", p, "YES", None, "priced %.0fc, ends soon" % (p["ask"] * 100), t,
-                                full_title(slug, p["title"]), market_url(slug),
+                                title, market_url(slug),
                                 game_of(slug) if game_of else None):
                         bought += 1
 

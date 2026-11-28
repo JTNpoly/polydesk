@@ -67,7 +67,9 @@ DEFAULT_CONFIG = {
     "paper_start_cash": 1500,        # pretend wallet starting balance
     "paper_stake": 25,               # pretend dollars per trade
     "paper_max_open_per_bot": 15,    # most trades one bot can have open at once
-    "paper_max_per_game": 2,         # most open trades one bot can have on the same game/event          # how similar two questions must be to count as the same
+    "paper_max_per_game": 2,         # most open trades one bot can have on the same game/event
+    "paper_max_toll_cents": 1,       # bots only bet when the buy/sell gap is this small
+    "paper_skip_live": True,         # bots skip games that are being played right now          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -350,6 +352,7 @@ def parse_market(m):
         "volume": to_num(m.get("volume")) or 0.0,
         "end": m.get("endDate"),
         "fee_coef": to_num(m.get("feeCoefficient")),
+        "game_start": m.get("gameStartTime"),
     }
 
 
@@ -646,7 +649,7 @@ class Lab:
         log.info("SIGNAL %s (%s) %+.1fc  %s", kind, tag, move_c, p["title"][:70])
         try:
             self.paper.on_signal(kind, tag, direction, p, t, self.full_title(p["slug"], p["title"]),
-                                 self.market_url(p["slug"]), target, self.game_of(p["slug"]))
+                                 self.market_url(p["slug"]), target, self.game_of(p["slug"]), move_c)
         except Exception:
             log.exception("paper bots failed on a signal")
         return True
