@@ -11,5 +11,5 @@
   "fee_coefficient": 0.07,
   "signal_cooldown_minutes": 60,
   "dashboard_port": 8080,
-  "paper_stake": 5
+  "paper_stake": 25
 }
