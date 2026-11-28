@@ -375,6 +375,10 @@ class Lab:
         self.con = db_connect(cfg["db_path"])
         self.con.executescript(SCHEMA)
         # Signals from before line moves were sorted by size/toll keep their own row
+        try:
+            self.con.execute("ALTER TABLE signals ADD COLUMN url TEXT")
+        except sqlite3.OperationalError:
+            pass  # already there
         self.con.execute("UPDATE signals SET tag='old (unsorted)' WHERE tag='no volume data'")
         # One-time cleanup: multi-outcome alerts from before the "adds up to ~$1" check
         if not self.con.execute("SELECT 1 FROM status WHERE k='alerts_cleaned'").fetchone():
@@ -387,6 +391,8 @@ class Lab:
         self.current = {}     # slug -> parsed market from the latest scan
         self.last_events = 0.0
         self.event_titles = {}  # market slug -> its event's title
+        self.event_slugs = {}   # market slug -> its event's slug (for links)
+        self.samples = []       # a few raw markets with short names, for /debug
         self.cycles = 0
         self.cross = None
         self.cross_saved = 0.0
@@ -394,17 +400,24 @@ class Lab:
             self.cross = sources.CrossMarkets(cfg, lambda base: Api(dict(cfg, api_base=base)))
             threading.Thread(target=self.cross_loop, daemon=True).start()
 
+    def full_title(self, slug, title):
+        ev = self.event_titles.get(slug)
+        if ev and ev.lower() not in title.lower():
+            return "%s - %s" % (ev, title)
+        return title
+
+    def market_url(self, slug):
+        ev = self.event_slugs.get(slug)
+        if ev:
+            return "https://polymarket.us/event/%s" % ev.replace("polymarket-us-", "")
+        return "https://polymarket.us/market/%s" % slug
+
     def match_view(self):
         """US markets with the event's title added, so short names like
         'Giannis Antetokounmpo' become 'NBA Players to Average 30+ PPG - Giannis Antetokounmpo'."""
         out = {}
-        et = self.event_titles
         for slug, p in list(self.current.items()):
-            title = p["title"]
-            ev = et.get(slug)
-            if ev and ev.lower() not in title.lower():
-                title = "%s - %s" % (ev, title)
-            out[slug] = {"title": title, "end": p.get("end")}
+            out[slug] = {"title": self.full_title(slug, p["title"]), "end": p.get("end")}
         return out
 
     def cross_loop(self):
@@ -430,7 +443,19 @@ class Lab:
             self.con.commit()
             log.info("scan in progress: %d markets read", n)
 
-        plist, raw_count = self.api.all_open_markets(self.cfg["page_size"], progress, parse_market)
+        samples = []
+
+        def parse_and_sample(m):
+            p = parse_market(m)
+            if p and len(samples) < 4 and len(p["title"].split()) <= 3:
+                keep = {k: m.get(k) for k in ("slug", "question", "title", "subtitle", "titleShort",
+                                              "category", "subject", "marketSides", "sportsMarketType")}
+                samples.append(json.dumps(keep, default=str)[:2500])
+            return p
+
+        plist, raw_count = self.api.all_open_markets(self.cfg["page_size"], progress, parse_and_sample)
+        if samples:
+            set_status(self.con, samples=json.dumps(samples))
         parsed = {p["slug"]: p for p in plist}
         plist = None
         self.current = parsed
@@ -565,9 +590,10 @@ class Lab:
         coef = p["fee_coef"] if p["fee_coef"] is not None else self.cfg["fee_coefficient"]
         self.con.execute(
             "INSERT INTO signals(ts, slug, title, category, kind, tag, direction, "
-            "move_cents, bid0, ask0, vol_delta, fee_coef) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (t, p["slug"], p["title"], p["category"], kind, tag, direction,
-             round(move_c, 2), p["bid"], p["ask"], vol_delta, coef))
+            "move_cents, bid0, ask0, vol_delta, fee_coef, url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (t, p["slug"], self.full_title(p["slug"], p["title"]), p["category"], kind, tag,
+             direction, round(move_c, 2), p["bid"], p["ask"], vol_delta, coef,
+             self.market_url(p["slug"])))
         log.info("SIGNAL %s (%s) %+.1fc  %s", kind, tag, move_c, p["title"][:70])
         return True
 
@@ -576,12 +602,15 @@ class Lab:
         events = self.api.open_events(self.cfg["page_size"])
         gap = self.cfg["sum_gap_cents"] / 100.0
         found = 0
-        titles = {}
+        titles, ev_slugs = {}, {}
         for ev in events:
             for m in ev.get("markets") or []:
                 if m.get("slug") and ev.get("title"):
                     titles[m["slug"]] = ev["title"]
+                if m.get("slug") and ev.get("slug"):
+                    ev_slugs[m["slug"]] = ev["slug"]
         self.event_titles = titles
+        self.event_slugs = ev_slugs
         for ev in events:
             mkts = ev.get("markets") or []
             if len(mkts) < 3:
@@ -846,15 +875,25 @@ def render_dashboard(cfg):
         out.append("<h2>Latest signals</h2>")
         sigs = con.execute("SELECT * FROM signals ORDER BY ts DESC LIMIT 60").fetchall()
         if sigs:
-            out.append("<table><tr><th>Time</th><th>Market</th><th>Category</th><th>Trigger</th>"
-                       "<th class='n'>Move &cent;</th><th class='n'>Bid / Ask at signal</th>"
-                       "<th class='n'>Volume</th></tr>")
+            out.append("<table><tr><th>Time</th><th>Bet</th><th>Category</th><th>Trigger</th>"
+                       "<th class='n'>Move &cent;</th><th>Follow bet</th><th>Fade bet</th></tr>")
             for s in sigs:
+                url = s["url"] if "url" in s.keys() and s["url"] else ""
+                name = esc(s["title"])
+                if url:
+                    name = "<a href='%s' target='_blank' style='color:#8ab4f8'>%s</a>" % (esc(url), name)
+                d = s["direction"]
+                yes_ask, no_ask = s["ask0"] * 100, (1 - s["bid0"]) * 100
+                if d > 0:
+                    follow, fade = "Buy YES @ %.0f&cent;" % yes_ask, "Buy NO @ %.0f&cent;" % no_ask
+                elif d < 0:
+                    follow, fade = "Buy NO @ %.0f&cent;" % no_ask, "Buy YES @ %.0f&cent;" % yes_ask
+                else:
+                    follow = fade = "-"
                 out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s <span class='pill'>%s</span></td>"
-                           "<td class='n %s'>%+.1f</td><td class='n'>%.0f / %.0f</td><td class='n'>%s</td></tr>" % (
-                               esc(iso(s["ts"])), esc(s["title"]), esc(s["category"]), esc(s["kind"]),
-                               esc(s["tag"]), cls(s["move_cents"]), s["move_cents"],
-                               s["bid0"] * 100, s["ask0"] * 100, "{:,.0f}".format(s["vol_delta"] or 0)))
+                           "<td class='n %s'>%+.1f</td><td>%s</td><td>%s</td></tr>" % (
+                               esc(iso(s["ts"])), name, esc(s["category"]), esc(s["kind"]),
+                               esc(s["tag"]), cls(s["move_cents"]), s["move_cents"], follow, fade))
             out.append("</table>")
         else:
             out.append("<p class='muted'>No signals yet. Line moves need at least %d minutes of history.</p>"
@@ -936,6 +975,16 @@ def make_handler(cfg):
                     return
             if self.path.startswith("/health"):
                 body, ctype = b"ok", "text/plain"
+            elif self.path.startswith("/debug"):
+                con = db_connect(cfg["db_path"])
+                try:
+                    r = con.execute("SELECT v FROM status WHERE k='samples'").fetchone()
+                finally:
+                    con.close()
+                items = json.loads(r[0]) if r else []
+                body = ("Raw samples of markets with short names (for Claude):\n\n" +
+                        "\n\n".join(items or ["none yet"])).encode()
+                ctype = "text/plain; charset=utf-8"
             else:
                 try:
                     body = render_dashboard(cfg).encode("utf-8")
