@@ -1,0 +1,786 @@
+#!/usr/bin/env python3
+"""
+Poly Desk - Signal Lab (v1)
+
+Watches every open Polymarket US market, logs trading "signals" when
+something interesting happens, and then scores each signal later:
+would following it (or fading it) have made money after fees?
+
+It NEVER places trades. It only reads public market data.
+
+Commands:
+    python3 lab.py check   -> fetch one page of markets and print what it sees
+    python3 lab.py run     -> run the lab + dashboard forever (the server does this)
+
+Only the Python standard library is used, so nothing needs to be installed.
+"""
+
+import base64
+import html
+import json
+import logging
+import os
+import sqlite3
+import statistics
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HORIZONS = [5, 60, 1440]  # minutes after a signal at which we check the price
+
+DEFAULT_CONFIG = {
+    "api_base": "https://gateway.polymarket.us",
+    "poll_seconds": 60,              # how often to scan all markets
+    "page_size": 200,                # markets per API request
+    "max_requests_per_second": 5,    # stay well under the public rate limit
+    "move_window_minutes": 10,       # line-move lookback window
+    "move_threshold_cents": 5,       # a move this big inside the window = signal
+    "min_volume": 1000,              # ignore markets with less lifetime volume
+    "max_spread_cents": 10,          # ignore markets with a wider bid/ask spread
+    "volume_spike_multiple": 8,      # volume jump vs. that market's usual jump
+    "volume_spike_min": 5000,        # ...and at least this much volume in one scan
+    "on_volume_min": 2000,           # a line move with this much volume = "on volume"
+    "sum_gap_cents": 3,              # multi-outcome prices off from $1 by this much
+    "events_every_minutes": 15,      # how often to run the multi-outcome check
+    "fee_coefficient": 0.07,         # taker fee per contract = coef * p * (1 - p)
+    "signal_cooldown_minutes": 60,   # one signal per market per type per hour
+    "settle_check_minutes": 30,      # how often to look up results for closed markets
+    "dashboard_port": 8080,
+    "dashboard_user": "admin",
+    "dashboard_password": "",
+    "db_path": "lab.db",
+}
+
+log = logging.getLogger("polydesk")
+
+
+# --------------------------------------------------------------------------- #
+# Config
+# --------------------------------------------------------------------------- #
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    for name in ("config.json", "config.local.json"):
+        path = os.path.join(HERE, name)
+        if os.path.exists(path):
+            with open(path) as f:
+                cfg.update(json.load(f))
+    if not os.path.isabs(cfg["db_path"]):
+        cfg["db_path"] = os.path.join(HERE, cfg["db_path"])
+    return cfg
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+def now_ts():
+    return time.time()
+
+
+def iso(ts):
+    if ts is None:
+        return ""
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def to_price(x):
+    """Turn an API amount ({"value": "0.55"} or "0.55" or 55) into dollars 0..1."""
+    if isinstance(x, dict):
+        x = x.get("value")
+    if x is None or x == "":
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    if v > 1.5:  # looks like cents
+        v = v / 100.0
+    return v
+
+
+def to_num(x):
+    if isinstance(x, dict):
+        x = x.get("value")
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def fee(price, coef):
+    """Taker fee per contract (dollars) at a given price."""
+    if price is None:
+        return 0.0
+    return coef * price * (1.0 - price)
+
+
+def find_price(obj, keys=("settlementPx", "px", "priceC", "price", "settlementPrice")):
+    """Search a JSON blob for the first settlement-looking price."""
+    if isinstance(obj, dict):
+        for k in keys:
+            for actual in obj:
+                if actual.lower() == k.lower():
+                    v = obj[actual]
+                    if actual.lower() == "pricec":
+                        n = to_num(v)
+                        if n is not None:
+                            return n / 100.0
+                    p = to_price(v)
+                    if p is not None:
+                        return p
+        for v in obj.values():
+            p = find_price(v, keys)
+            if p is not None:
+                return p
+    elif isinstance(obj, list):
+        for v in obj:
+            p = find_price(v, keys)
+            if p is not None:
+                return p
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# API client
+# --------------------------------------------------------------------------- #
+
+class Api:
+    def __init__(self, cfg):
+        self.base = cfg["api_base"].rstrip("/")
+        self.min_gap = 1.0 / max(0.1, cfg["max_requests_per_second"])
+        self._last = 0.0
+        self.requests = 0
+        self.errors = 0
+
+    def get(self, path, params=None):
+        wait = self.min_gap - (time.time() - self._last)
+        if wait > 0:
+            time.sleep(wait)
+        url = self.base + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params, doseq=True)
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/json",
+            "User-Agent": "polydesk-signal-lab/1.0",
+        })
+        for attempt in range(3):
+            self._last = time.time()
+            self.requests += 1
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                self.errors += 1
+                if e.code == 429 or e.code >= 500:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                if e.code == 404:
+                    return None
+                raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                self.errors += 1
+                time.sleep(2 * (attempt + 1))
+        raise RuntimeError("API unreachable: " + url)
+
+    def all_open_markets(self, page_size):
+        out, offset = [], 0
+        for _ in range(500):  # safety cap
+            data = self.get("/v1/markets", {
+                "active": "true", "closed": "false",
+                "limit": page_size, "offset": offset,
+            })
+            batch = (data or {}).get("markets") or []
+            out.extend(batch)
+            if len(batch) < page_size:
+                break
+            offset += page_size
+        return out
+
+    def open_events(self, page_size):
+        out, offset = [], 0
+        for _ in range(200):
+            data = self.get("/v1/events", {
+                "active": "true", "closed": "false",
+                "limit": page_size, "offset": offset,
+            })
+            if isinstance(data, list):
+                batch = data
+            else:
+                batch = (data or {}).get("events") or []
+            out.extend(batch)
+            if len(batch) < page_size:
+                break
+            offset += page_size
+        return out
+
+    def settlement(self, slug):
+        return self.get("/v1/markets/%s/settlement" % urllib.parse.quote(slug))
+
+    def market(self, slug):
+        return self.get("/v1/market/slug/%s" % urllib.parse.quote(slug))
+
+
+def parse_market(m):
+    """Pull the fields we need out of one market object. Returns None if unusable."""
+    slug = m.get("slug")
+    if not slug:
+        return None
+    bid = to_price(m.get("bestBidQuote"))
+    ask = to_price(m.get("bestAskQuote"))
+    if bid is None or ask is None or bid <= 0 or ask >= 1 or ask < bid:
+        return None
+    title = m.get("question") or m.get("title") or slug
+    sub = m.get("subtitle")
+    if sub and sub not in title:
+        title = "%s - %s" % (title, sub)
+    return {
+        "slug": slug,
+        "title": title,
+        "category": (m.get("category") or "other"),
+        "bid": bid,
+        "ask": ask,
+        "mid": (bid + ask) / 2.0,
+        "volume": to_num(m.get("volume")) or 0.0,
+        "end": m.get("endDate"),
+        "fee_coef": to_num(m.get("feeCoefficient")),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Database
+# --------------------------------------------------------------------------- #
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS markets (
+    slug TEXT PRIMARY KEY, title TEXT, category TEXT,
+    bid REAL, ask REAL, volume REAL, end_date TEXT,
+    last_seen REAL, open INTEGER DEFAULT 1,
+    settle REAL, last_settle_check REAL
+);
+CREATE TABLE IF NOT EXISTS signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL, slug TEXT, title TEXT, category TEXT,
+    kind TEXT, tag TEXT, direction INTEGER, move_cents REAL,
+    bid0 REAL, ask0 REAL, vol_delta REAL, fee_coef REAL
+);
+CREATE INDEX IF NOT EXISTS sig_slug ON signals(slug);
+CREATE TABLE IF NOT EXISTS marks (
+    signal_id INTEGER, horizon INTEGER, bid REAL, ask REAL, ts REAL,
+    PRIMARY KEY (signal_id, horizon)
+);
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL, kind TEXT, event TEXT, detail TEXT
+);
+CREATE TABLE IF NOT EXISTS status (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+
+def db_connect(path):
+    con = sqlite3.connect(path, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    return con
+
+
+def set_status(con, **kv):
+    for k, v in kv.items():
+        con.execute("INSERT OR REPLACE INTO status(k, v) VALUES (?, ?)", (k, str(v)))
+
+
+# --------------------------------------------------------------------------- #
+# The lab
+# --------------------------------------------------------------------------- #
+
+class Lab:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.api = Api(cfg)
+        self.con = db_connect(cfg["db_path"])
+        self.con.executescript(SCHEMA)
+        self.hist = {}        # slug -> deque of (ts, mid, volume)
+        self.vol_deltas = {}  # slug -> deque of recent per-scan volume increases
+        self.cooldown = {}    # (slug, kind) -> ts of last signal
+        self.current = {}     # slug -> parsed market from the latest scan
+        self.last_events = 0.0
+        self.cycles = 0
+
+    # ---- one scan ------------------------------------------------------- #
+    def cycle(self):
+        t0 = now_ts()
+        raw = self.api.all_open_markets(self.cfg["page_size"])
+        parsed = {}
+        for m in raw:
+            p = parse_market(m)
+            if p:
+                parsed[p["slug"]] = p
+        self.current = parsed
+        n_signals = 0
+        for p in parsed.values():
+            n_signals += self.detect(p, t0)
+        self.save_markets(parsed, t0)
+        self.mark_signals(t0)
+        self.settle_closed(t0)
+        if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:
+            self.last_events = t0
+            try:
+                self.event_sums(t0)
+            except Exception as e:  # events endpoint is optional
+                log.warning("multi-outcome check skipped: %s", e)
+        self.cycles += 1
+        set_status(self.con, last_cycle=t0, markets_raw=len(raw),
+                   markets_tracked=len(parsed), cycle_seconds=round(now_ts() - t0, 1),
+                   api_requests=self.api.requests, api_errors=self.api.errors,
+                   cycles=self.cycles, last_error="")
+        self.con.commit()
+        log.info("scan: %d markets (%d usable), %d new signals, %.1fs",
+                 len(raw), len(parsed), n_signals, now_ts() - t0)
+
+    # ---- detectors -------------------------------------------------------- #
+    def detect(self, p, t):
+        cfg = self.cfg
+        slug = p["slug"]
+        h = self.hist.setdefault(slug, deque())
+        prev = h[-1] if h else None
+        h.append((t, p["mid"], p["volume"]))
+        window = cfg["move_window_minutes"] * 60
+        while h and t - h[0][0] > window + cfg["poll_seconds"] * 1.5:
+            h.popleft()
+        if prev is None:
+            return 0
+
+        spread_c = (p["ask"] - p["bid"]) * 100
+        if p["volume"] < cfg["min_volume"] or spread_c > cfg["max_spread_cents"]:
+            return 0
+
+        made = 0
+        vol_step = max(0.0, p["volume"] - prev[2])
+        vd = self.vol_deltas.setdefault(slug, deque(maxlen=60))
+
+        # 1) Line move: price moved X cents inside the window
+        start = h[0]
+        move_c = (p["mid"] - start[1]) * 100
+        if abs(move_c) >= cfg["move_threshold_cents"]:
+            vol_in_window = max(0.0, p["volume"] - start[2])
+            tag = "on volume" if vol_in_window >= cfg["on_volume_min"] else "thin"
+            if self.fire(p, t, "line move", tag, 1 if move_c > 0 else -1,
+                         move_c, vol_in_window):
+                made += 1
+
+        # 2) Volume spike: a much bigger burst of trading than usual (whale proxy)
+        if len(vd) >= 10 and vol_step >= cfg["volume_spike_min"]:
+            typical = statistics.median(vd) or 1.0
+            if vol_step >= cfg["volume_spike_multiple"] * typical:
+                step_move = (p["mid"] - prev[1]) * 100
+                if abs(step_move) >= 0.5:
+                    direction = 1 if step_move > 0 else -1
+                    tag = "price moved"
+                else:
+                    direction = 0
+                    tag = "price flat"
+                if self.fire(p, t, "volume spike", tag, direction, step_move, vol_step):
+                    made += 1
+        vd.append(vol_step)
+        return made
+
+    def fire(self, p, t, kind, tag, direction, move_c, vol_delta):
+        key = (p["slug"], kind)
+        if t - self.cooldown.get(key, 0) < self.cfg["signal_cooldown_minutes"] * 60:
+            return False
+        self.cooldown[key] = t
+        coef = p["fee_coef"] if p["fee_coef"] is not None else self.cfg["fee_coefficient"]
+        self.con.execute(
+            "INSERT INTO signals(ts, slug, title, category, kind, tag, direction, "
+            "move_cents, bid0, ask0, vol_delta, fee_coef) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (t, p["slug"], p["title"], p["category"], kind, tag, direction,
+             round(move_c, 2), p["bid"], p["ask"], vol_delta, coef))
+        log.info("SIGNAL %s (%s) %+.1fc  %s", kind, tag, move_c, p["title"][:70])
+        return True
+
+    def event_sums(self, t):
+        """Multi-outcome check: outcome prices in one event should add up to ~$1."""
+        events = self.api.open_events(self.cfg["page_size"])
+        gap = self.cfg["sum_gap_cents"] / 100.0
+        found = 0
+        for ev in events:
+            mkts = ev.get("markets") or []
+            if len(mkts) < 3:
+                continue
+            asks, bids, ok = 0.0, 0.0, True
+            for m in mkts:
+                cur = self.current.get(m.get("slug") or "")
+                if not cur:
+                    ok = False
+                    break
+                asks += cur["ask"]
+                bids += cur["bid"]
+            if not ok:
+                continue
+            name = ev.get("title") or ev.get("slug") or "?"
+            if asks < 1 - gap:
+                detail = "Buying every outcome costs $%.2f (< $1). %d outcomes." % (asks, len(mkts))
+            elif bids > 1 + gap:
+                detail = "Selling every outcome pays $%.2f (> $1). %d outcomes." % (bids, len(mkts))
+            else:
+                continue
+            recent = self.con.execute(
+                "SELECT 1 FROM alerts WHERE event=? AND ts>?", (name, t - 3600)).fetchone()
+            if recent:
+                continue
+            self.con.execute("INSERT INTO alerts(ts, kind, event, detail) VALUES (?,?,?,?)",
+                             (t, "multi-outcome", name, detail))
+            found += 1
+        log.info("multi-outcome check: %d events, %d alerts", len(events), found)
+
+    # ---- bookkeeping ------------------------------------------------------ #
+    def save_markets(self, parsed, t):
+        rows = [(p["slug"], p["title"], p["category"], p["bid"], p["ask"],
+                 p["volume"], p["end"], t) for p in parsed.values()]
+        self.con.executemany(
+            "INSERT INTO markets(slug, title, category, bid, ask, volume, end_date, last_seen, open) "
+            "VALUES (?,?,?,?,?,?,?,?,1) ON CONFLICT(slug) DO UPDATE SET "
+            "title=excluded.title, category=excluded.category, bid=excluded.bid, "
+            "ask=excluded.ask, volume=excluded.volume, end_date=excluded.end_date, "
+            "last_seen=excluded.last_seen, open=1", rows)
+        # Markets with signals that vanished from the open list are treated as closed
+        self.con.execute(
+            "UPDATE markets SET open=0 WHERE last_seen < ? AND open=1", (t - 1,))
+
+    def mark_signals(self, t):
+        """Record the price at each horizon after a signal."""
+        for hz in HORIZONS:
+            rows = self.con.execute(
+                "SELECT s.id, s.slug FROM signals s LEFT JOIN marks k "
+                "ON k.signal_id=s.id AND k.horizon=? "
+                "WHERE k.signal_id IS NULL AND s.ts <= ?", (hz, t - hz * 60)).fetchall()
+            for r in rows:
+                cur = self.current.get(r["slug"])
+                if cur:
+                    self.con.execute(
+                        "INSERT OR IGNORE INTO marks(signal_id, horizon, bid, ask, ts) "
+                        "VALUES (?,?,?,?,?)", (r["id"], hz, cur["bid"], cur["ask"], t))
+
+    def settle_closed(self, t):
+        """Look up final results for closed markets that have signals."""
+        gap = self.cfg["settle_check_minutes"] * 60
+        rows = self.con.execute(
+            "SELECT DISTINCT m.slug FROM markets m JOIN signals s ON s.slug=m.slug "
+            "WHERE m.open=0 AND m.settle IS NULL "
+            "AND (m.last_settle_check IS NULL OR m.last_settle_check < ?) LIMIT 50",
+            (t - gap,)).fetchall()
+        for r in rows:
+            slug = r["slug"]
+            value = None
+            try:
+                data = self.api.settlement(slug)
+                value = find_price(data) if data else None
+            except Exception as e:
+                log.warning("settlement lookup failed for %s: %s", slug, e)
+            if value is not None and not (0.0 <= value <= 1.0):
+                value = None
+            # Only accept clean 0/1 style outcomes (or anything final the API gives)
+            self.con.execute("UPDATE markets SET settle=?, last_settle_check=? WHERE slug=?",
+                             (value, t, slug))
+            if value is not None:
+                log.info("settled %s at %.2f", slug, value)
+
+    # ---- main loop -------------------------------------------------------- #
+    def run_forever(self):
+        while True:
+            start = now_ts()
+            try:
+                self.cycle()
+            except Exception as e:
+                log.exception("scan failed")
+                try:
+                    set_status(self.con, last_error="%s at %s" % (e, iso(now_ts())))
+                    self.con.commit()
+                except Exception:
+                    pass
+            time.sleep(max(5, self.cfg["poll_seconds"] - (now_ts() - start)))
+
+
+# --------------------------------------------------------------------------- #
+# Scoring: would following / fading each signal have made money?
+# --------------------------------------------------------------------------- #
+
+def trade_result(sig, exit_bid, exit_ask, settle, strategy):
+    """
+    Profit per contract (dollars) for one simulated trade, after taker fees.
+    'follow' buys in the direction of the move, 'fade' buys against it.
+    Buys at the ask, sells at the bid (or holds to the final result).
+    Returns (profit, cost) or None.
+    """
+    d = sig["direction"]
+    if d == 0:
+        return None
+    buy_yes = (d > 0) == (strategy == "follow")
+    coef = sig["fee_coef"]
+    if buy_yes:
+        entry = sig["ask0"]
+        if settle is not None:
+            exit_px, exit_fee = settle, 0.0
+        else:
+            exit_px = exit_bid
+            exit_fee = fee(exit_px, coef)
+    else:  # buy NO: costs 1 - yes_bid, sells for 1 - yes_ask
+        entry = 1.0 - sig["bid0"]
+        if settle is not None:
+            exit_px, exit_fee = 1.0 - settle, 0.0
+        else:
+            exit_px = 1.0 - exit_ask
+            exit_fee = fee(exit_px, coef)
+    if entry <= 0:
+        return None
+    profit = exit_px - entry - fee(entry, coef) - exit_fee
+    return profit, entry
+
+
+def scoreboard(con):
+    sigs = {r["id"]: dict(r) for r in con.execute("SELECT * FROM signals")}
+    marks = {}
+    for r in con.execute("SELECT * FROM marks"):
+        marks[(r["signal_id"], r["horizon"])] = (r["bid"], r["ask"])
+    settles = {r["slug"]: r["settle"] for r in
+               con.execute("SELECT slug, settle FROM markets WHERE settle IS NOT NULL")}
+    labels = {5: "5 min", 60: "1 hour", 1440: "1 day"}
+    horizons = [(labels.get(h, "%g min" % h), h) for h in HORIZONS] + [("final result", None)]
+    groups = {}
+    for s in sigs.values():
+        for strategy in ("follow", "fade"):
+            for label, hz in horizons:
+                if hz is None:
+                    if s["slug"] not in settles:
+                        continue
+                    res = trade_result(s, None, None, settles[s["slug"]], strategy)
+                else:
+                    mk = marks.get((s["id"], hz))
+                    if not mk:
+                        continue
+                    res = trade_result(s, mk[0], mk[1], None, strategy)
+                if res is None:
+                    continue
+                key = (s["kind"], s["tag"], strategy, label)
+                g = groups.setdefault(key, {"n": 0, "wins": 0, "profit": 0.0, "cost": 0.0})
+                g["n"] += 1
+                g["wins"] += 1 if res[0] > 0 else 0
+                g["profit"] += res[0]
+                g["cost"] += res[1]
+    order = {label: i for i, (label, _) in enumerate(horizons)}
+    rows = []
+    for (kind, tag, strategy, label), g in groups.items():
+        rows.append({
+            "kind": kind, "tag": tag, "strategy": strategy, "horizon": label,
+            "n": g["n"], "win": 100.0 * g["wins"] / g["n"],
+            "avg_cents": 100.0 * g["profit"] / g["n"],
+            "roi": 100.0 * g["profit"] / g["cost"] if g["cost"] else 0.0,
+            "_o": order[label],
+        })
+    rows.sort(key=lambda r: (r["kind"], r["tag"], r["_o"], r["strategy"]))
+    return rows
+
+
+# --------------------------------------------------------------------------- #
+# Dashboard
+# --------------------------------------------------------------------------- #
+
+CSS = """
+body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f1115;color:#e6e6e6}
+header{padding:16px 24px;border-bottom:1px solid #262a33;display:flex;gap:24px;align-items:baseline;flex-wrap:wrap}
+h1{font-size:20px;margin:0}h2{font-size:16px;margin:28px 0 8px}
+main{padding:0 24px 40px}.muted{color:#8b93a3;font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #20242c;vertical-align:top}
+th{color:#8b93a3;font-weight:600}td.n{text-align:right;font-variant-numeric:tabular-nums}
+.pos{color:#3fb950}.neg{color:#f85149}.pill{padding:2px 6px;border-radius:4px;background:#20242c}
+.err{background:#3a1d1d;padding:8px 12px;border-radius:6px;margin-top:12px}
+.note{background:#161a22;padding:10px 14px;border-radius:6px;font-size:13px;line-height:1.5}
+"""
+
+
+def esc(x):
+    return html.escape("" if x is None else str(x))
+
+
+def cls(v):
+    return "pos" if v > 0 else ("neg" if v < 0 else "")
+
+
+def render_dashboard(cfg):
+    con = db_connect(cfg["db_path"])
+    try:
+        st = {r["k"]: r["v"] for r in con.execute("SELECT k, v FROM status")}
+        last = float(st["last_cycle"]) if st.get("last_cycle") else None
+        age = (now_ts() - last) if last else None
+        healthy = age is not None and age < cfg["poll_seconds"] * 3
+        out = ["<!doctype html><html><head><meta charset='utf-8'>",
+               "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+               "<meta http-equiv='refresh' content='60'><title>Poly Desk - Signal Lab</title>",
+               "<style>%s</style></head><body>" % CSS]
+        out.append("<header><h1>Poly Desk &middot; Signal Lab</h1>")
+        out.append("<span class='muted'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>" % (
+            "<span class='pos'>running</span>" if healthy else "<span class='neg'>not scanning</span>",
+            esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
+        out.append("</header><main>")
+        if st.get("last_error"):
+            out.append("<div class='err'>Last error: %s</div>" % esc(st["last_error"]))
+
+        n_sig = con.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
+        out.append("<h2>Scoreboard</h2>")
+        out.append("<div class='note'>Each row is a simulated $1-per-contract trade on every signal of that type: "
+                   "<b>follow</b> buys in the direction the price moved, <b>fade</b> bets it snaps back. "
+                   "Buys at the ask, sells at the bid, taker fees included. A trigger is only worth trading if it "
+                   "stays green with a big sample (100+ signals) across several weeks. %d signals so far.</div>" % n_sig)
+        rows = scoreboard(con)
+        if rows:
+            out.append("<table><tr><th>Trigger</th><th>Type</th><th>Strategy</th><th>Checked at</th>"
+                       "<th class='n'>Signals</th><th class='n'>Win %</th><th class='n'>Avg &cent;/contract</th>"
+                       "<th class='n'>Return</th></tr>")
+            for r in rows:
+                out.append("<tr><td>%s</td><td><span class='pill'>%s</span></td><td>%s</td><td>%s</td>"
+                           "<td class='n'>%d</td><td class='n'>%.0f%%</td><td class='n %s'>%+.2f</td>"
+                           "<td class='n %s'>%+.1f%%</td></tr>" % (
+                               esc(r["kind"]), esc(r["tag"]), esc(r["strategy"]), esc(r["horizon"]),
+                               r["n"], r["win"], cls(r["avg_cents"]), r["avg_cents"],
+                               cls(r["roi"]), r["roi"]))
+            out.append("</table>")
+        else:
+            out.append("<p class='muted'>No scored signals yet. The first scores appear 5 minutes after the first signal.</p>")
+
+        out.append("<h2>Latest signals</h2>")
+        sigs = con.execute("SELECT * FROM signals ORDER BY ts DESC LIMIT 60").fetchall()
+        if sigs:
+            out.append("<table><tr><th>Time</th><th>Market</th><th>Category</th><th>Trigger</th>"
+                       "<th class='n'>Move &cent;</th><th class='n'>Bid / Ask at signal</th>"
+                       "<th class='n'>Volume</th></tr>")
+            for s in sigs:
+                out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s <span class='pill'>%s</span></td>"
+                           "<td class='n %s'>%+.1f</td><td class='n'>%.0f / %.0f</td><td class='n'>%s</td></tr>" % (
+                               esc(iso(s["ts"])), esc(s["title"]), esc(s["category"]), esc(s["kind"]),
+                               esc(s["tag"]), cls(s["move_cents"]), s["move_cents"],
+                               s["bid0"] * 100, s["ask0"] * 100, "{:,.0f}".format(s["vol_delta"] or 0)))
+            out.append("</table>")
+        else:
+            out.append("<p class='muted'>No signals yet. Line moves need at least %d minutes of history.</p>"
+                       % cfg["move_window_minutes"])
+
+        out.append("<h2>Multi-outcome alerts</h2>")
+        al = con.execute("SELECT * FROM alerts ORDER BY ts DESC LIMIT 30").fetchall()
+        if al:
+            out.append("<div class='note'>Only a real opportunity if the outcomes can't both happen. "
+                       "Check the market rules first.</div><table><tr><th>Time</th><th>Event</th><th>Detail</th></tr>")
+            for a in al:
+                out.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                    esc(iso(a["ts"])), esc(a["event"]), esc(a["detail"])))
+            out.append("</table>")
+        else:
+            out.append("<p class='muted'>None yet.</p>")
+
+        out.append("<h2>Biggest volume right now</h2><table><tr><th>Market</th><th>Category</th>"
+                   "<th class='n'>Bid</th><th class='n'>Ask</th><th class='n'>Volume</th></tr>")
+        for m in con.execute("SELECT * FROM markets WHERE open=1 ORDER BY volume DESC LIMIT 25"):
+            out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td>"
+                       "<td class='n'>%s</td></tr>" % (esc(m["title"]), esc(m["category"]), m["bid"] * 100,
+                                                       m["ask"] * 100, "{:,.0f}".format(m["volume"] or 0)))
+        out.append("</table>")
+        out.append("<p class='muted'>Read-only research tool. It places no trades. Not financial advice. "
+                   "API requests: %s, errors: %s.</p>" % (esc(st.get("api_requests", 0)), esc(st.get("api_errors", 0))))
+        out.append("</main></body></html>")
+        return "".join(out)
+    finally:
+        con.close()
+
+
+def make_handler(cfg):
+    want = base64.b64encode(("%s:%s" % (cfg["dashboard_user"], cfg["dashboard_password"])).encode()).decode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if cfg["dashboard_password"]:
+                got = self.headers.get("Authorization", "")
+                if got != "Basic " + want:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="Poly Desk"')
+                    self.end_headers()
+                    return
+            if self.path.startswith("/health"):
+                body, ctype = b"ok", "text/plain"
+            else:
+                try:
+                    body = render_dashboard(cfg).encode("utf-8")
+                except Exception as e:
+                    log.exception("dashboard error")
+                    body = ("Dashboard error: %s" % esc(e)).encode()
+                ctype = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    return Handler
+
+
+# --------------------------------------------------------------------------- #
+# Entry points
+# --------------------------------------------------------------------------- #
+
+def cmd_check(cfg):
+    api = Api(cfg)
+    print("Asking Polymarket US for open markets...")
+    try:
+        data = api.get("/v1/markets", {"active": "true", "closed": "false", "limit": 20, "offset": 0})
+    except Exception as e:
+        print("Could not reach Polymarket US: %s" % e)
+        sys.exit(1)
+    mkts = (data or {}).get("markets") or []
+    print("Got %d markets on the first page." % len(mkts))
+    usable = [p for p in (parse_market(m) for m in mkts) if p]
+    print("%d of them have a usable bid and ask.\n" % len(usable))
+    for p in usable[:8]:
+        print("  %-60s bid %4.0fc  ask %4.0fc  vol %s" % (
+            p["title"][:60], p["bid"] * 100, p["ask"] * 100, "{:,.0f}".format(p["volume"])))
+    if not usable and mkts:
+        print("Raw first market (for debugging):")
+        print(json.dumps(mkts[0], indent=2)[:3000])
+    if usable:
+        print("\nLooks good.")
+    else:
+        print("\nSomething is off - send this output to Claude.")
+        sys.exit(1)
+
+
+def cmd_run(cfg):
+    if not cfg["dashboard_password"]:
+        log.warning("No dashboard password set - anyone with the address can view it.")
+    server = ThreadingHTTPServer(("0.0.0.0", int(cfg["dashboard_port"])), make_handler(cfg))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log.info("dashboard on port %s", cfg["dashboard_port"])
+    Lab(cfg).run_forever()
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    cfg = load_config()
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "check":
+        cmd_check(cfg)
+    elif cmd == "run":
+        cmd_run(cfg)
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()
