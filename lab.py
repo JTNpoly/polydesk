@@ -39,6 +39,7 @@ try:
 except ImportError:  # sources.py missing: run without other exchanges
     sources = None
 import paper
+import alerts
 HORIZONS = [5, 60, 1440]  # minutes after a signal at which we check the price
 
 DEFAULT_CONFIG = {
@@ -1088,6 +1089,11 @@ def render_dashboard(cfg):
             out.append("<div class='err'>Last error: %s</div>" % esc(st["last_error"]))
 
         n_sig = con.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
+        if cfg.get("ntfy_topic"):
+            out.append("<div class='note' style='margin-top:16px'>📱 <b>Phone alerts:</b> in the free <b>ntfy</b> app, "
+                       "tap <b>+</b> and subscribe to <code style='background:#20242c;padding:2px 6px;border-radius:4px'>%s</code>. "
+                       "Your phone buzzes if the robot stops scanning for 15+ minutes. "
+                       "<a href='/test-alert'>Send a test alert</a></div>" % esc(cfg["ntfy_topic"]))
         out.append(render_wallet(con))
         out.append("<h2>Scoreboard</h2>")
         out.append("<div class='note'>Each row is a simulated $1-per-contract trade on every signal of that type: "
@@ -1213,6 +1219,14 @@ def make_handler(cfg):
                     return
             if self.path.startswith("/health"):
                 body, ctype = b"ok", "text/plain"
+            elif self.path.startswith("/test-alert"):
+                ok = alerts.send(cfg, "Poly Desk test", "If you can read this, phone alerts work! 🎉",
+                                 tags="tada")
+                body = ("<html><body style='font-family:sans-serif;background:#0f1115;color:#eee;padding:40px'>"
+                        "<h2>%s</h2><p><a style='color:#8ab4f8' href='/'>Back to dashboard</a></p></body></html>" % (
+                            "Test alert sent! Check your phone. 📱" if ok else
+                            "Could not send the alert. Tell Claude.")).encode("utf-8")
+                ctype = "text/html; charset=utf-8"
             elif self.path.startswith("/prices"):
                 try:
                     qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -1285,7 +1299,12 @@ def cmd_run(cfg):
     server = ThreadingHTTPServer(("0.0.0.0", int(cfg["dashboard_port"])), make_handler(cfg))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("dashboard on port %s", cfg["dashboard_port"])
-    Lab(cfg).run_forever()
+    lab = Lab(cfg)
+    try:
+        alerts.start(HERE, cfg, db_connect, iso)
+    except Exception:
+        log.exception("phone alerts could not start")
+    lab.run_forever()
 
 
 def main():
