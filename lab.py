@@ -262,20 +262,33 @@ class Api:
         return out, raw_count
 
     def open_events(self, page_size):
-        out, offset = [], 0
-        for _ in range(200):
-            data = self.get("/v1/events", {
-                "active": "true", "closed": "false",
-                "limit": page_size, "offset": offset,
-            })
-            if isinstance(data, list):
-                batch = data
-            else:
-                batch = (data or {}).get("events") or []
-            out.extend(batch)
-            if len(batch) < page_size:
+        """Every open event. Keeps only what we need from each, to save memory."""
+        out, offset, seen = [], 0, set()
+        for _ in range(400):
+            try:
+                data = self.get("/v1/events", {
+                    "active": "true", "closed": "false",
+                    "limit": page_size, "offset": offset,
+                })
+            except Exception as e:
+                log.warning("events paging stopped at offset %d: %s", offset, e)
                 break
-            offset += page_size
+            batch = data if isinstance(data, list) else (data or {}).get("events") or []
+            if not batch:
+                break
+            fresh = 0
+            for ev in batch:
+                key = ev.get("slug") or ev.get("id")
+                if key in seen:
+                    continue
+                seen.add(key)
+                fresh += 1
+                out.append({"slug": ev.get("slug"), "title": ev.get("title"),
+                            "markets": [{"slug": m.get("slug")} for m in (ev.get("markets") or [])
+                                        if isinstance(m, dict)]})
+            if not fresh:
+                break
+            offset += len(batch)  # the server may cap page size below what we asked for
         return out
 
     def settlement(self, slug):

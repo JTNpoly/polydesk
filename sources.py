@@ -106,41 +106,55 @@ def fetch_kalshi(api, max_pages=160):
     return out
 
 
-def fetch_poly_intl(api, max_pages=200, page=500):
-    out, offset, seen = [], 0, set()
+def _poly_intl_item(m):
+    outcomes = m.get("outcomes")
+    if isinstance(outcomes, str):
+        try:
+            outcomes = json.loads(outcomes)
+        except ValueError:
+            outcomes = None
+    if not outcomes or [str(o).lower() for o in outcomes] != ["yes", "no"]:
+        return None  # only plain Yes/No questions, so "Yes" means the same thing
+    bid, ask = price(m.get("bestBid")), price(m.get("bestAsk"))
+    if bid is None or ask is None or bid <= 0 or ask >= 1 or ask < bid:
+        return None
+    return {"src": "Polymarket", "id": m.get("slug") or str(m.get("id")),
+            "title": m.get("question") or "", "bid": bid, "ask": ask,
+            "end": parse_date(m.get("endDate")),
+            "url": "https://polymarket.com/market/%s" % (m.get("slug") or "")}
+
+
+def fetch_poly_intl(api, max_pages=300, page=500):
+    """
+    Main Polymarket refuses big page offsets (HTTP 422), so flip pages with
+    its cursor instead ("keyset" paging). If that fails part-way, keep what
+    we already have instead of throwing it all away.
+    """
+    out, seen, cursor = [], set(), None
     for _ in range(max_pages):
-        data = api.get("/markets", {"active": "true", "closed": "false",
-                                    "limit": page, "offset": offset})
-        batch = data if isinstance(data, list) else (data or {}).get("markets") or []
-        if not batch:
+        params = {"active": "true", "closed": "false", "limit": page}
+        if cursor:
+            params["after_cursor"] = cursor
+        try:
+            data = api.get("/markets/keyset", params) or {}
+        except Exception as e:
+            if not out:
+                raise
+            log.warning("main Polymarket paging stopped early (%s); using %d markets", e, len(out))
             break
-        fresh = 0
+        batch = data.get("markets") if isinstance(data, dict) else data
+        batch = batch or []
         for m in batch:
             key = m.get("slug") or str(m.get("id"))
             if key in seen:
                 continue
             seen.add(key)
-            fresh += 1
-            outcomes = m.get("outcomes")
-            if isinstance(outcomes, str):
-                try:
-                    outcomes = json.loads(outcomes)
-                except ValueError:
-                    outcomes = None
-            if not outcomes or [str(o).lower() for o in outcomes] != ["yes", "no"]:
-                continue  # only plain Yes/No questions, so "Yes" means the same thing
-            bid, ask = price(m.get("bestBid")), price(m.get("bestAsk"))
-            if bid is None or ask is None or bid <= 0 or ask >= 1 or ask < bid:
-                continue
-            out.append({
-                "src": "Polymarket", "id": m.get("slug") or str(m.get("id")),
-                "title": m.get("question") or "", "bid": bid, "ask": ask,
-                "end": parse_date(m.get("endDate")),
-                "url": "https://polymarket.com/market/%s" % (m.get("slug") or ""),
-            })
-        if not fresh:
-            break  # the server is repeating itself
-        offset += len(batch)  # the server may return fewer than we asked for
+            item = _poly_intl_item(m)
+            if item:
+                out.append(item)
+        cursor = data.get("next_cursor") if isinstance(data, dict) else None
+        if not batch or not cursor:
+            break
     return out
 
 
@@ -173,7 +187,7 @@ class Matcher:
             o = self.items[self.by_id[slug]][0]
             return o, 1.0
         toks = tokens(title)
-        if len(toks) < 2:
+        if len(set(toks)) < 3:  # too short to know what the question is
             return None, 0.0
         tset, nums = set(toks), numbers(toks)
         # candidates: markets sharing this title's two rarest words
@@ -198,9 +212,11 @@ class Matcher:
             jac = inter / float(len(tset | oset))
             if jac < 0.4:
                 continue
-            contain = inter / float(min(len(tset), len(oset)))
+            # Both questions must be mostly covered by the shared words, so a bare
+            # name like "Caleb Williams" can't match "Caleb Williams: most passing yards..."
+            both = 0.5 * (inter / float(len(tset)) + inter / float(len(oset)))
             ratio = difflib.SequenceMatcher(None, joined, ojoined).ratio()
-            score = 0.7 * contain + 0.3 * ratio
+            score = 0.7 * both + 0.3 * ratio
             if score > best_score:
                 best, best_score, second = o, score, best_score
             elif score > second:
