@@ -38,6 +38,7 @@ try:
     import sources
 except ImportError:  # sources.py missing: run without other exchanges
     sources = None
+import paper
 HORIZONS = [5, 60, 1440]  # minutes after a signal at which we check the price
 
 DEFAULT_CONFIG = {
@@ -62,7 +63,10 @@ DEFAULT_CONFIG = {
     "use_polymarket": True,          # compare prices with the main Polymarket exchange
     "gap_cents": 5,                  # other exchange disagrees by this much = signal
     "cross_refresh_minutes": 10,     # how often to re-read the other exchanges
-    "match_min_score": 0.75,          # how similar two questions must be to count as the same
+    "match_min_score": 0.75,
+    "paper_start_cash": 1500,        # pretend wallet starting balance
+    "paper_stake": 25,               # pretend dollars per trade
+    "paper_max_open_per_bot": 15,    # most trades one bot can have open at once          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -131,6 +135,23 @@ def fee(price, coef):
     if price is None:
         return 0.0
     return coef * price * (1.0 - price)
+
+
+def find_key(obj, key):
+    """First value stored under `key` anywhere in a JSON blob."""
+    if isinstance(obj, dict):
+        if key in obj and not isinstance(obj[key], (dict, list)):
+            return obj[key]
+        for v in obj.values():
+            r = find_key(v, key)
+            if r is not None:
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = find_key(v, key)
+            if r is not None:
+                return r
+    return None
 
 
 def find_price(obj, keys=("settlementPx", "px", "priceC", "price", "settlementPrice")):
@@ -390,6 +411,7 @@ class Lab:
         self.cooldown = {}    # (slug, kind) -> ts of last signal
         self.current = {}     # slug -> parsed market from the latest scan
         self.last_events = 0.0
+        self.paper = paper.PaperDesk(self.con, cfg)
         self.event_titles = {}  # market slug -> its event's title
         self.event_slugs = {}   # market slug -> its event's slug (for links)
         self.samples = []       # a few raw markets with short names, for /debug
@@ -466,6 +488,10 @@ class Lab:
         self.save_markets(parsed, t0)
         self.mark_signals(t0)
         self.settle_closed(t0)
+        settles = {r["slug"]: r["settle"] for r in self.con.execute(
+            "SELECT m.slug, m.settle FROM markets m JOIN paper_positions p ON p.slug=m.slug "
+            "WHERE p.status='open' AND m.settle IS NOT NULL")}
+        self.paper.update(parsed, t0, self.full_title, self.market_url, settles)
         if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:
             self.last_events = t0
             try:
@@ -566,7 +592,8 @@ class Lab:
                 if abs(gap) < self.cfg["gap_cents"]:
                     continue
                 tag = "10c+ gap" if abs(gap) >= 10 else "%d-10c gap" % self.cfg["gap_cents"]
-                if self.fire(p, t, "gap vs " + o["src"], tag, 1 if gap > 0 else -1, gap, 0.0):
+                o_mid = (o["bid"] + o["ask"]) / 2.0
+                if self.fire(p, t, "gap vs " + o["src"], tag, 1 if gap > 0 else -1, gap, 0.0, o_mid):
                     made += 1
         return made
 
@@ -582,7 +609,7 @@ class Lab:
                                                "updated": cx.updated}))
         self.cross_saved = cx.updated
 
-    def fire(self, p, t, kind, tag, direction, move_c, vol_delta):
+    def fire(self, p, t, kind, tag, direction, move_c, vol_delta, target=None):
         key = (p["slug"], kind)
         if t - self.cooldown.get(key, 0) < self.cfg["signal_cooldown_minutes"] * 60:
             return False
@@ -595,6 +622,11 @@ class Lab:
              direction, round(move_c, 2), p["bid"], p["ask"], vol_delta, coef,
              self.market_url(p["slug"])))
         log.info("SIGNAL %s (%s) %+.1fc  %s", kind, tag, move_c, p["title"][:70])
+        try:
+            self.paper.on_signal(kind, tag, direction, p, t, self.full_title(p["slug"], p["title"]),
+                                 self.market_url(p["slug"]), target)
+        except Exception:
+            log.exception("paper bots failed on a signal")
         return True
 
     def event_sums(self, t):
@@ -646,7 +678,7 @@ class Lab:
 
     # ---- bookkeeping ------------------------------------------------------ #
     def save_markets(self, parsed, t):
-        rows = [(p["slug"], p["title"], p["category"], p["bid"], p["ask"],
+        rows = [(p["slug"], self.full_title(p["slug"], p["title"]), p["category"], p["bid"], p["ask"],
                  p["volume"], p["end"], t) for p in parsed.values()]
         self.con.executemany(
             "INSERT INTO markets(slug, title, category, bid, ask, volume, end_date, last_seen, open) "
@@ -676,16 +708,22 @@ class Lab:
         """Look up final results for closed markets that have signals."""
         gap = self.cfg["settle_check_minutes"] * 60
         rows = self.con.execute(
-            "SELECT DISTINCT m.slug FROM markets m JOIN signals s ON s.slug=m.slug "
-            "WHERE m.open=0 AND m.settle IS NULL "
-            "AND (m.last_settle_check IS NULL OR m.last_settle_check < ?) LIMIT 50",
+            "SELECT m.slug FROM markets m WHERE m.open=0 AND m.settle IS NULL "
+            "AND (m.last_settle_check IS NULL OR m.last_settle_check < ?) "
+            "AND (m.slug IN (SELECT slug FROM signals) "
+            "     OR m.slug IN (SELECT slug FROM paper_positions WHERE status='open')) LIMIT 50",
             (t - gap,)).fetchall()
         for r in rows:
             slug = r["slug"]
             value = None
             try:
-                data = self.api.settlement(slug)
-                value = find_price(data) if data else None
+                info = self.api.market(slug) or {}
+                status = str(find_key(info, "status") or "").upper()
+                if status and "RESOLVED" not in status and "SETTLED" not in status:
+                    value = None  # closed but not decided yet: check again later
+                else:
+                    data = self.api.settlement(slug)
+                    value = find_price(data) if data else None
             except Exception as e:
                 log.warning("settlement lookup failed for %s: %s", slug, e)
             if value is not None and not (0.0 <= value <= 1.0):
@@ -807,6 +845,11 @@ th{color:#8b93a3;font-weight:600}td.n{text-align:right;font-variant-numeric:tabu
 .pos{color:#3fb950}.neg{color:#f85149}.pill{padding:2px 6px;border-radius:4px;background:#20242c}
 .err{background:#3a1d1d;padding:8px 12px;border-radius:6px;margin-top:12px}
 .note{background:#161a22;padding:10px 14px;border-radius:6px;font-size:13px;line-height:1.5}
+.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
+.card{background:#161a22;border-radius:10px;padding:14px 18px;min-width:150px}
+.card .k{color:#8b93a3;font-size:12px}.card .v{font-size:24px;font-weight:600;margin-top:4px}
+nav a{color:#8ab4f8;margin-right:16px;text-decoration:none;font-size:14px}
+a{color:#8ab4f8}
 """
 
 
@@ -816,6 +859,169 @@ def esc(x):
 
 def cls(v):
     return "pos" if v > 0 else ("neg" if v < 0 else "")
+
+
+
+def equity_svg(points, start):
+    """Tiny line chart of wallet value over time (inline SVG, no libraries)."""
+    if len(points) < 2:
+        return "<p class='muted'>The chart appears after about 10 minutes.</p>"
+    w, h, pad = 900, 180, 30
+    ts = [p[0] for p in points]
+    vs = [p[1] for p in points] + [start]
+    lo, hi = min(vs), max(vs)
+    if hi - lo < 1:
+        lo, hi = lo - 1, hi + 1
+    t0, t1 = ts[0], ts[-1] or 1
+
+    def xy(t, v):
+        x = pad + (w - 2 * pad) * ((t - t0) / ((t1 - t0) or 1))
+        y = h - pad - (h - 2 * pad) * ((v - lo) / (hi - lo))
+        return x, y
+
+    line = " ".join("%.1f,%.1f" % xy(t, v) for t, v in points)
+    _, sy = xy(t0, start)
+    color = "#3fb950" if points[-1][1] >= start else "#f85149"
+    return ("<svg viewBox='0 0 %d %d' style='width:100%%;max-width:900px;height:auto'>"
+            "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='#444' stroke-dasharray='4 4'/>"
+            "<text x='%d' y='%.1f' fill='#8b93a3' font-size='11'>start $%s</text>"
+            "<polyline fill='none' stroke='%s' stroke-width='2' points='%s'/>"
+            "<text x='%d' y='16' fill='#8b93a3' font-size='11'>$%s</text>"
+            "<text x='%d' y='%d' fill='#8b93a3' font-size='11'>$%s</text></svg>") % (
+        w, h, pad, w - pad, sy, sy, pad + 4, sy - 4, "{:,.0f}".format(start), color, line,
+        pad, "{:,.0f}".format(hi), pad, h - 6, "{:,.0f}".format(lo))
+
+
+def render_wallet(con):
+    out = []
+    start = con.execute("SELECT v FROM paper_wallet WHERE k='start'").fetchone()
+    if not start:
+        return "<h2>Pretend wallet</h2><p class='muted'>Starting up...</p>"
+    start = start[0]
+    cash = con.execute("SELECT v FROM paper_wallet WHERE k='cash'").fetchone()[0]
+    held = con.execute("SELECT COALESCE(SUM(qty*mark_px),0), COUNT(*) FROM paper_positions "
+                       "WHERE status='open'").fetchone()
+    equity = cash + held[0]
+    pnl = equity - start
+    out.append("<h2>Pretend wallet</h2>")
+    out.append("<div class='cards'>")
+    for k, v, c in (("Wallet value", "$" + "{:,.2f}".format(equity), ""),
+                    ("Profit / loss", "%s$%s (%+.1f%%)" % ("+" if pnl >= 0 else "-", "{:,.2f}".format(abs(pnl)),
+                                                          100 * pnl / start), cls(pnl)),
+                    ("Cash", "$" + "{:,.2f}".format(cash), ""),
+                    ("In open bets", "$%s (%d)" % ("{:,.2f}".format(held[0]), held[1]), "")):
+        out.append("<div class='card'><div class='k'>%s</div><div class='v %s'>%s</div></div>" % (k, c, v))
+    out.append("</div>")
+    pts = [(r[0], r[1]) for r in con.execute("SELECT ts, equity FROM paper_equity ORDER BY ts")]
+    out.append(equity_svg(pts[-2000:], start))
+
+    out.append("<h2>Bots</h2><table><tr><th>Bot</th><th>Job card</th><th class='n'>Open</th>"
+               "<th class='n'>Finished</th><th class='n'>Win %</th><th class='n'>Profit (finished)</th>"
+               "<th class='n'>Profit (open, if sold now)</th></tr>")
+    for bot, job in paper.BOTS.items():
+        r = con.execute(
+            "SELECT SUM(status='open'), SUM(status='closed'), SUM(status='closed' AND pnl>0), "
+            "COALESCE(SUM(CASE WHEN status='closed' THEN pnl END),0), "
+            "COALESCE(SUM(CASE WHEN status='open' THEN qty*mark_px - cost END),0) "
+            "FROM paper_positions WHERE bot=?", (bot,)).fetchone()
+        n_open, n_closed, wins, real, unreal = (r[0] or 0), (r[1] or 0), (r[2] or 0), r[3], r[4]
+        out.append("<tr><td><b>%s</b></td><td class='muted'>%s</td><td class='n'>%d</td><td class='n'>%d</td>"
+                   "<td class='n'>%s</td><td class='n %s'>%+.2f</td><td class='n %s'>%+.2f</td></tr>" % (
+                       bot, esc(job), n_open, n_closed,
+                       ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-",
+                       cls(real), real, cls(unreal), unreal))
+    out.append("</table>")
+
+    rows = con.execute("SELECT * FROM paper_positions WHERE status='open' ORDER BY opened_ts DESC LIMIT 60").fetchall()
+    out.append("<h2>Open pretend bets</h2>")
+    if rows:
+        out.append("<table><tr><th>Bot</th><th>Bet</th><th>Side</th><th class='n'>Contracts</th>"
+                   "<th class='n'>Bought at</th><th class='n'>Worth now</th><th class='n'>Profit if sold</th>"
+                   "<th>Opened</th></tr>")
+        for p in rows:
+            u = p["qty"] * (p["mark_px"] or 0) - p["cost"]
+            name = esc(p["title"])
+            if p["url"]:
+                name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%d</td><td class='n'>%.0f&cent;</td>"
+                       "<td class='n'>%.0f&cent;</td><td class='n %s'>%+.2f</td><td>%s</td></tr>" % (
+                           esc(p["bot"]), name, esc(p["side"]), p["qty"], p["entry_px"] * 100,
+                           (p["mark_px"] or 0) * 100, cls(u), u, esc(iso(p["opened_ts"]))))
+        out.append("</table>")
+    else:
+        out.append("<p class='muted'>No open bets yet. Bots buy when their job card says go.</p>")
+
+    rows = con.execute("SELECT * FROM paper_positions WHERE status='closed' ORDER BY closed_ts DESC LIMIT 25").fetchall()
+    out.append("<h2>Finished pretend bets</h2>")
+    if rows:
+        out.append("<table><tr><th>Bot</th><th>Bet</th><th>Side</th><th class='n'>Bought</th><th class='n'>Sold</th>"
+                   "<th class='n'>Profit</th><th>Why sold</th><th>Closed</th></tr>")
+        for p in rows:
+            name = esc(p["title"])
+            if p["url"]:
+                name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td>"
+                       "<td class='n %s'>%+.2f</td><td>%s</td><td>%s</td></tr>" % (
+                           esc(p["bot"]), name, esc(p["side"]), p["entry_px"] * 100, (p["exit_px"] or 0) * 100,
+                           cls(p["pnl"] or 0), p["pnl"] or 0, esc(p["exit_why"]), esc(iso(p["closed_ts"]))))
+        out.append("</table>")
+    else:
+        out.append("<p class='muted'>None yet. Momentum and Snapback sell 1 hour after buying.</p>")
+    return "".join(out)
+
+
+def render_prices(cfg, query):
+    """Live prices page: search any Polymarket US market."""
+    q = (query.get("q", [""])[0] or "").strip()
+    cat = (query.get("cat", [""])[0] or "").strip()
+    con = db_connect(cfg["db_path"])
+    try:
+        cats = [r[0] for r in con.execute(
+            "SELECT category FROM markets WHERE open=1 GROUP BY category ORDER BY COUNT(*) DESC LIMIT 12")]
+        sql, args = "SELECT * FROM markets WHERE open=1", []
+        if q:
+            for word in q.split()[:5]:
+                sql += " AND title LIKE ?"
+                args.append("%" + word + "%")
+        if cat:
+            sql += " AND category=?"
+            args.append(cat)
+        sql += " ORDER BY ABS((bid+ask)/2 - 0.5) ASC LIMIT 200"
+        rows = con.execute(sql, args).fetchall()
+        total = con.execute("SELECT COUNT(*) FROM markets WHERE open=1").fetchone()[0]
+        st = {r["k"]: r["v"] for r in con.execute("SELECT k, v FROM status")}
+    finally:
+        con.close()
+    out = ["<!doctype html><html><head><meta charset='utf-8'>",
+           "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+           "<meta http-equiv='refresh' content='60'><title>Poly Desk - Live prices</title>",
+           "<style>%s</style></head><body>" % CSS,
+           "<header><h1>Poly Desk &middot; Live prices</h1><nav><a href='/'>Dashboard</a>"
+           "<a href='/prices'>Live prices</a></nav>"
+           "<span class='muted'>%s open markets &middot; prices from %s &middot; refreshes every minute</span></header><main>"
+           % ("{:,}".format(total), esc(iso(float(st["last_cycle"])) if st.get("last_cycle") else "-"))]
+    out.append("<form method='get' style='margin:16px 0;display:flex;gap:8px;flex-wrap:wrap'>"
+               "<input name='q' value='%s' placeholder='Search, e.g. Lakers, Bitcoin, Fed' "
+               "style='padding:8px 10px;border-radius:6px;border:1px solid #333;background:#161a22;color:#eee;min-width:260px'>"
+               "<select name='cat' style='padding:8px;border-radius:6px;background:#161a22;color:#eee;border:1px solid #333'>"
+               "<option value=''>All categories</option>%s</select>"
+               "<button style='padding:8px 14px;border-radius:6px;border:0;background:#2f81f7;color:#fff'>Search</button></form>"
+               % (esc(q), "".join("<option %s>%s</option>" % ("selected" if c == cat else "", esc(c)) for c in cats)))
+    if not rows:
+        out.append("<p class='muted'>No markets found.</p>")
+    else:
+        out.append("<p class='muted'>Showing %d markets%s. YES price = what it costs to bet it happens "
+                   "(cents = %% chance).</p>" % (len(rows), " (closest races first)" if not q else ""))
+        out.append("<table><tr><th>Market</th><th>Category</th><th class='n'>Buy YES</th><th class='n'>Buy NO</th>"
+                   "<th class='n'>Chance</th></tr>")
+        for m in rows:
+            mid = (m["bid"] + m["ask"]) / 2 * 100
+            out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td>"
+                       "<td class='n'>%.0f%%</td></tr>" % (esc(m["title"]), esc(m["category"]),
+                                                          m["ask"] * 100, (1 - m["bid"]) * 100, mid))
+        out.append("</table>")
+    out.append("</main></body></html>")
+    return "".join(out)
 
 
 def render_dashboard(cfg):
@@ -841,7 +1047,7 @@ def render_dashboard(cfg):
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
                "<meta http-equiv='refresh' content='60'><title>Poly Desk - Signal Lab</title>",
                "<style>%s</style></head><body>" % CSS]
-        out.append("<header><h1>Poly Desk &middot; Signal Lab</h1>")
+        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/prices'>Live prices</a></nav>")
         out.append("<span class='muted'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
         out.append("</header><main>")
@@ -851,6 +1057,7 @@ def render_dashboard(cfg):
             out.append("<div class='err'>Last error: %s</div>" % esc(st["last_error"]))
 
         n_sig = con.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
+        out.append(render_wallet(con))
         out.append("<h2>Scoreboard</h2>")
         out.append("<div class='note'>Each row is a simulated $1-per-contract trade on every signal of that type: "
                    "<b>follow</b> buys in the direction the price moved, <b>fade</b> bets it snaps back. "
@@ -975,6 +1182,14 @@ def make_handler(cfg):
                     return
             if self.path.startswith("/health"):
                 body, ctype = b"ok", "text/plain"
+            elif self.path.startswith("/prices"):
+                try:
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    body = render_prices(cfg, qs).encode("utf-8")
+                except Exception as e:
+                    log.exception("prices page error")
+                    body = ("Prices page error: %s" % esc(e)).encode()
+                ctype = "text/html; charset=utf-8"
             elif self.path.startswith("/debug"):
                 con = db_connect(cfg["db_path"])
                 try:
