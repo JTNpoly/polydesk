@@ -49,6 +49,7 @@ DEFAULT_CONFIG = {
     "move_threshold_cents": 5,       # a move this big inside the window = signal
     "min_volume": 1000,              # ignore markets with less lifetime volume
     "max_spread_cents": 10,          # ignore markets with a wider bid/ask spread
+    "min_price": 0.05,               # ignore penny markets below 5c or above 95c
     "volume_spike_multiple": 8,      # volume jump vs. that market's usual jump
     "volume_spike_min": 5000,        # ...and at least this much volume in one scan
     "on_volume_min": 2000,           # a line move with this much volume = "on volume"
@@ -345,6 +346,9 @@ class Lab:
         self.api = Api(cfg)
         self.con = db_connect(cfg["db_path"])
         self.con.executescript(SCHEMA)
+        # Signals from before line moves were sorted by size/toll keep their own row
+        self.con.execute("UPDATE signals SET tag='old (unsorted)' WHERE tag='no volume data'")
+        self.con.commit()
         self.hist = {}        # slug -> deque of (ts, mid, volume)
         self.vol_deltas = {}  # slug -> deque of recent per-scan volume increases
         self.cooldown = {}    # (slug, kind) -> ts of last signal
@@ -427,6 +431,9 @@ class Lab:
             return 0
         if spread_c > cfg["max_spread_cents"]:
             return 0
+        # Penny markets (under 5c / over 95c): tiny wiggles look like huge moves
+        if p["mid"] < cfg["min_price"] or p["mid"] > 1 - cfg["min_price"]:
+            return 0
 
         made = 0
         vol_step = max(0.0, p["volume"] - prev[2])
@@ -437,10 +444,15 @@ class Lab:
         move_c = (p["mid"] - start[1]) * 100
         if abs(move_c) >= cfg["move_threshold_cents"]:
             vol_in_window = max(0.0, p["volume"] - start[2])
-            if not has_volume:
-                tag = "no volume data"
+            if abs(p["mid"] - 0.5) <= 0.011 and spread_c <= 2.01:
+                # Jumping to exactly ~50/50 is usually a market maker resetting quotes
+                tag = "jumped to 50c"
             else:
-                tag = "on volume" if vol_in_window >= cfg["on_volume_min"] else "thin"
+                size = "big move" if abs(move_c) >= 10 else "small move"
+                toll = "cheap toll" if spread_c <= 2.01 else "pricey toll"
+                tag = "%s, %s" % (size, toll)
+                if has_volume:
+                    tag += ", on volume" if vol_in_window >= cfg["on_volume_min"] else ", thin"
             if self.fire(p, t, "line move", tag, 1 if move_c > 0 else -1,
                          move_c, vol_in_window):
                 made += 1
