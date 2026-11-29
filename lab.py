@@ -70,7 +70,9 @@ DEFAULT_CONFIG = {
     "paper_max_open_per_bot": 15,    # most trades one bot can have open at once
     "paper_max_per_game": 2,         # most open trades one bot can have on the same game/event
     "paper_max_toll_cents": 1,       # bots only bet when the buy/sell gap is this small
-    "paper_skip_live": True,         # bots skip games that are being played right now          # how similar two questions must be to count as the same
+    "paper_skip_live": True,         # bots skip games that are being played right now
+    "paper_min_hours_left": 12,      # jump/gap bots skip markets ending sooner than this (usually live)
+    "paper_stale_hours": 4,          # a finished market with no result yet: sell at last price after this          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -745,20 +747,22 @@ class Lab:
             try:
                 info = self.api.market(slug) or {}
                 status = str(find_key(info, "status") or "").upper()
-                if status and "RESOLVED" not in status and "SETTLED" not in status:
-                    value = None  # closed but not decided yet: check again later
-                else:
+                # Only trust a result once Polymarket says the market is really decided
+                if "RESOLVED" in status or "SETTLED" in status:
                     data = self.api.settlement(slug)
                     value = find_price(data) if data else None
             except Exception as e:
                 log.warning("settlement lookup failed for %s: %s", slug, e)
-            if value is not None and not (0.0 <= value <= 1.0):
+            # A real result is a clean win (1) or loss (0); anything in between is not final
+            if value is not None and not (value <= 0.02 or value >= 0.98):
+                log.warning("ignoring unclear result %.3f for %s", value, slug)
                 value = None
-            # Only accept clean 0/1 style outcomes (or anything final the API gives)
+            if value is not None:
+                value = 1.0 if value >= 0.98 else 0.0
             self.con.execute("UPDATE markets SET settle=?, last_settle_check=? WHERE slug=?",
                              (value, t, slug))
             if value is not None:
-                log.info("settled %s at %.2f", slug, value)
+                log.info("settled %s at %.0f", slug, value)
 
     # ---- main loop -------------------------------------------------------- #
     def run_forever(self):
@@ -963,6 +967,33 @@ def render_wallet(con):
                        bot, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
                        n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-"))
     out.append("</table>")
+
+    br = con.execute(
+        "SELECT bot, COALESCE(exit_why,'?') AS why, COUNT(*) AS n, SUM(pnl > 0) AS wins, SUM(pnl) AS total, "
+        "MAX(pnl) AS best FROM paper_positions WHERE status='closed' GROUP BY bot, why ORDER BY bot, total DESC").fetchall()
+    if br:
+        out.append("<h2>Where each bot's profit came from</h2><p class='muted'>If one bot's profit comes from a few huge wins, "
+                   "check those bets before trusting it.</p>")
+        out.append("<table><tr><th>Bot</th><th>How the bet ended</th><th class='n'>Bets</th><th class='n'>Wins</th>"
+                   "<th class='n'>Total profit</th><th class='n'>Biggest single win</th></tr>")
+        for r in br:
+            out.append("<tr><td>%s</td><td>%s</td><td class='n'>%d</td><td class='n'>%d</td>"
+                       "<td class='n %s'>%+.2f</td><td class='n'>%+.2f</td></tr>" % (
+                           esc(r["bot"]), esc(r["why"]), r["n"], r["wins"] or 0, cls(r["total"] or 0),
+                           r["total"] or 0, r["best"] or 0))
+        out.append("</table>")
+        big = con.execute("SELECT * FROM paper_positions WHERE status='closed' ORDER BY pnl DESC LIMIT 8").fetchall()
+        out.append("<h2>Biggest pretend wins</h2><table><tr><th>Bot</th><th>Bet</th><th>Side</th>"
+                   "<th class='n'>Bought</th><th class='n'>Sold</th><th class='n'>Profit</th><th>How it ended</th></tr>")
+        for p in big:
+            name = esc(p["title"])
+            if p["url"]:
+                name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td>"
+                       "<td class='n %s'>%+.2f</td><td>%s</td></tr>" % (
+                           esc(p["bot"]), name, esc(p["side"]), p["entry_px"] * 100, (p["exit_px"] or 0) * 100,
+                           cls(p["pnl"] or 0), p["pnl"] or 0, esc(p["exit_why"])))
+        out.append("</table>")
 
     rows = con.execute("SELECT * FROM paper_positions WHERE status='open' ORDER BY opened_ts DESC LIMIT 60").fetchall()
     out.append("<h2>Open pretend bets</h2>")

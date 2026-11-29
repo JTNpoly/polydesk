@@ -41,7 +41,8 @@ BOTS = {
 }
 
 
-LIVE_WORDS = re.compile(r"\b(quarter|half|halftime|period|inning|innings|next score|next goal|live)\b", re.I)
+LIVE_WORDS = re.compile(r"\b(quarter|half|halftime|period|inning|innings|sets?|maps?|tiebreak|"
+                        r"next score|next goal|next point|to score first|first team to score|live)\b", re.I)
 
 
 def fee(price, coef):
@@ -168,6 +169,9 @@ class PaperDesk:
     def on_signal(self, kind, tag, direction, p, t, title, url, gap_target=None, game=None, move_c=0.0):
         if direction == 0 or self.is_live(p, title, t):
             return
+        end = parse_ts(p.get("end"))
+        if end and end - t < self.cfg.get("paper_min_hours_left", 12) * 3600:
+            return  # ends very soon: almost always a game being played right now
         spread_c = (p["ask"] - p["bid"]) * 100
         if spread_c > self.cfg.get("paper_max_toll_cents", 1) + 0.01:
             return  # toll too big: it eats the profit
@@ -201,7 +205,14 @@ class PaperDesk:
                 s = settles.get(pos["slug"])
                 if s is not None:  # market finished: paid $1 per winning contract, $0 otherwise
                     px = s if pos["side"] == "YES" else 1.0 - s
-                    self._close(pos, px, 0.0, "market ended", t)
+                    self._close(pos, px, 0.0, "market ended (%s)" % ("won" if px >= 0.5 else "lost"), t)
+                    continue
+                seen = self.con.execute("SELECT last_seen FROM markets WHERE slug=?", (pos["slug"],)).fetchone()
+                gone_for = t - seen[0] if seen and seen[0] else 0
+                if gone_for > self.cfg.get("paper_stale_hours", 4) * 3600:
+                    # Closed, but no official result yet: sell at the last price we saw
+                    # so the bot isn't frozen (no fee, since this is only bookkeeping)
+                    self._close(pos, pos["mark_px"] or 0.0, 0.0, "market closed, no result yet (last price)", t)
                 continue
             if p.get("fee_coef") is not None:
                 coef = p["fee_coef"]
