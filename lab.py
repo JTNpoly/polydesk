@@ -792,6 +792,13 @@ class Lab:
             if not (0.85 <= mids <= 1.15):
                 continue  # outcomes aren't one-winner-only, so the $1 rule doesn't apply
             name = ev.get("title") or ev.get("slug") or "?"
+            if asks < 1.0 and 0.95 <= mids <= 1.05:
+                # Looks like one-winner-only and cheap: the Bundle Bot checks the real order book
+                try:
+                    legs = [self.current[m["slug"]] for m in mkts]
+                    self.paper.bundle_check(name, legs, t, self.market_url)
+                except Exception as e:
+                    log.warning("bundle check failed for %s: %s", name, e)
             if asks < 1 - gap:
                 detail = "Buying every outcome costs $%.2f (< $1). %d outcomes." % (asks, len(mkts))
             elif bids > 1 + gap:
@@ -1040,6 +1047,35 @@ def equity_svg(points, start):
         pad, "{:,.0f}".format(hi), pad, h - 6, "{:,.0f}".format(lo))
 
 
+def luck_meter(con, bot):
+    """
+    Is a bot's result real, or could plain luck explain it? Looks at every finished
+    bet: the average profit per bet compared with how much bets swing around.
+    Needs 20+ finished bets. With many bots running, one will look good by luck,
+    so the bar for "probably real" is set high (2.5, not the usual 2).
+    """
+    pnls = [r[0] for r in con.execute("SELECT pnl FROM paper_positions WHERE bot=? AND status='closed' "
+                                      "AND pnl IS NOT NULL", (bot,))]
+    n = len(pnls)
+    if n < 20:
+        return "<td class='muted'>too early (%d/20 bets)</td></tr>" % n
+    mean = sum(pnls) / n
+    var = sum((x - mean) ** 2 for x in pnls) / (n - 1)
+    sd = var ** 0.5
+    score = mean / (sd / n ** 0.5) if sd > 0 else 0.0
+    if score >= 2.5:
+        txt, c = "probably a real edge &#9989;", "pos"
+    elif score <= -2.5:
+        txt, c = "probably really losing &#10060;", "neg"
+    elif score >= 1:
+        txt, c = "looks good, could still be luck", ""
+    elif score <= -1:
+        txt, c = "looks bad, could still be luck", ""
+    else:
+        txt, c = "could be luck either way", "muted"
+    return "<td class='%s' title='score %.1f from %d bets'>%s</td></tr>" % (c, score, n, txt)
+
+
 def render_wallet(con):
     out = []
     start = con.execute("SELECT v FROM paper_wallet WHERE k='start'").fetchone()
@@ -1084,14 +1120,15 @@ def render_wallet(con):
     out.append(equity_svg(pts[-2000:], start))
 
     out.append("<h2>Bots</h2><p class='muted'>Each bot has its own pretend wallet, like separate players at a table, "
-               "so their bets never cancel each other out.</p>")
+               "so their bets never cancel each other out. <b>Luck meter:</b> after 20+ finished bets, says whether "
+               "a bot's result is probably real or could just be luck.</p>")
     sk = con.execute("SELECT v FROM status WHERE k='paper_skipped'").fetchone()
     sk = json.loads(sk[0]) if sk and sk[0] else {}
     if sk:
         out.append("<p class='muted'>Bets the bots wanted but skipped (real-life check of the order book): %s</p>" % (
             " &middot; ".join("%s: %d" % (esc(k), v) for k, v in sorted(sk.items(), key=lambda x: -x[1]))))
     out.append("<table><tr><th>Bot</th><th>Job card</th><th class='n'>Its wallet</th><th class='n'>Profit / loss</th>"
-               "<th class='n'>Open</th><th class='n'>Finished</th><th class='n'>Win %</th></tr>")
+               "<th class='n'>Open</th><th class='n'>Finished</th><th class='n'>Win %</th><th>Luck meter</th></tr>")
     ranked = []
     for bot, job in paper.BOTS.items():
         b_start = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("start:" + bot,)).fetchone()
@@ -1112,9 +1149,10 @@ def render_wallet(con):
         else:
             bot_label = bot
         out.append("<tr><td><b>%s</b></td><td class='muted'>%s</td><td class='n'>$%s</td>"
-                   "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td></tr>" % (
+                   "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td>" % (
                        bot_label, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
-                       n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-"))
+                       n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-")
+                   + luck_meter(con, bot))
     out.append("</table>")
     try:
         offers = con.execute("SELECT title, url, px, sell_px, placed_ts FROM paper_orders "

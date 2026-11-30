@@ -58,6 +58,13 @@ BOTS = {
     "Sharp Picker": "NFL and NBA games: reads sharp sportsbooks (Pinnacle first) and works out each team's "
                     "fair chance. If Polymarket sells a team 4c+ cheaper than that (after the fee), buy it. "
                     "Holds until the result.",
+    "Sharp Picker Lite": "Same as Sharp Picker, but bets on smaller edges (2c+ after the fee): more bets, "
+                         "so we learn faster whether the sportsbook idea works. Holds until the result.",
+    "Bundle Bot": "Events where exactly one outcome wins (prices add up to about $1), ending within 14 days: "
+                  "if buying ONE OF EACH outcome costs under 97c (after fees, from the real order book), buy "
+                  "them all. One of them must win and pays $1. Holds until the result.",
+    "Whale Follower": "Watches ~40 busy sports games. When a big burst of trading (2,000+ contracts between "
+                      "scans) pushes the price 2c+ one way, follow the big money. Holds until the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy market, not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
@@ -66,7 +73,8 @@ BOTS = {
 
 
 FLIPPERS = ("Dip Flipper", "Rise Flipper")
-HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker")   # these wait for the final result
+HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
+               "Whale Follower")   # these wait for the final result
 
 
 # Markets that are really coin flips or live games in disguise (Favorites skips these)
@@ -442,6 +450,7 @@ class PaperDesk:
 
         if "Longshot Fader" in self.enabled:
             self._longshots(current, t, full_title, market_url, game_of)
+        self.whale_watch(current, t, full_title, market_url, game_of)
         if "Store Bot" in self.enabled:
             self._store_orders(current, t)
             self._store_new_offers(current, t, full_title, market_url, game_of)
@@ -476,12 +485,8 @@ class PaperDesk:
 
     # ---- Sharp Picker ------------------------------------------------------ #
     def sharp_bets(self, matches, current, t, full_title, market_url, game_of):
-        """matches: [(slug, team, fair chance, game)] from the sportsbooks."""
-        bot = "Sharp Picker"
-        if bot not in self.enabled:
-            return []
-        min_edge = self.cfg.get("sharp_min_edge_cents", 4) / 100.0
-        seen, bought = [], 0
+        """matches: [(slug, team, fair chance, game, fresh)] from the sportsbooks."""
+        seen = []
         for slug, team, fair, game, fresh in matches:
             p = current.get(slug)
             if not p:
@@ -492,17 +497,146 @@ class PaperDesk:
             edge_no = (1.0 - fair) - no_px - fee(no_px, coef)
             side, edge, px = ("YES", edge_yes, yes_px) if edge_yes >= edge_no else ("NO", edge_no, no_px)
             seen.append({"slug": slug, "team": team, "game": game, "fair": fair, "bid": p["bid"], "ask": p["ask"],
-                         "side": side, "edge": edge})
-            if not fresh or edge < min_edge or not (0.10 <= px <= 0.90) or bought >= 3:
+                         "side": side, "edge": edge, "p": p, "px": px})
+        for bot, edge_key, default in (("Sharp Picker", "sharp_min_edge_cents", 4),
+                                       ("Sharp Picker Lite", "sharp_lite_min_edge_cents", 2)):
+            if bot not in self.enabled:
                 continue
-            if self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
-                continue
-            why = "sportsbooks say %s %.0f%%, Polymarket %s %.0fc (edge %.0fc after fee)" % (
-                team, fair * 100, "YES" if side == "YES" else "NO", px * 100, edge * 100)
-            if self.buy(bot, p, side, None, why, t, full_title(slug, p.get("title") or ""), market_url(slug),
-                        game_of(slug) if game_of else None):
-                bought += 1
+            min_edge = self.cfg.get(edge_key, default) / 100.0
+            bought = 0
+            for (slug, team, fair, game, fresh), s in zip([m for m in matches if m[0] in current], seen):
+                if not fresh or s["edge"] < min_edge or not (0.10 <= s["px"] <= 0.90) or bought >= 3:
+                    continue
+                if self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
+                    break
+                why = "sportsbooks say %s %.0f%%, Polymarket %s %.0fc (edge %.0fc after fee)" % (
+                    team, fair * 100, s["side"], s["px"] * 100, s["edge"] * 100)
+                if self.buy(bot, s["p"], s["side"], None, why, t, full_title(slug, s["p"].get("title") or ""),
+                            market_url(slug), game_of(slug) if game_of else None):
+                    bought += 1
+        for s in seen:
+            s.pop("p", None)
+            s.pop("px", None)
         return seen
+
+    # ---- Bundle Bot ---------------------------------------------------------- #
+    def _cost_for_qty(self, slug, qty, coef):
+        """Cost (with fees) to buy exactly qty YES contracts from real sellers, or None."""
+        book = self.book(slug)
+        if not book:
+            return None
+        left, cost, fees = qty, 0.0, 0.0
+        for px, avail in sorted(book["asks"]):
+            if left <= 0:
+                break
+            if not (0.005 <= px <= 0.99):
+                continue
+            n = min(left, avail)
+            cost += n * (px + fee(px, coef))
+            fees += n * fee(px, coef)
+            left -= n
+        if left > 1e-9:
+            return None
+        return cost, fees
+
+    def bundle_check(self, event_name, legs, t, market_url):
+        """legs: parsed markets for every outcome of one event (exactly one should win)."""
+        bot = "Bundle Bot"
+        if bot not in self.enabled or len(legs) < 2:
+            return False
+        if self.con.execute("SELECT 1 FROM paper_positions WHERE bot=? AND status='open' AND why LIKE ?",
+                            (bot, "bundle: " + event_name + " %")).fetchone():
+            return False
+        ends = [parse_ts(l.get("end")) for l in legs]
+        if not all(ends) or max(ends) > t + self.cfg.get("bundle_max_days", 14) * 86400:
+            self._skip("bundle: ends too far away")
+            return False
+        open_legs = self.con.execute("SELECT COUNT(*) FROM paper_positions WHERE bot=? AND status='open'",
+                                     (bot,)).fetchone()[0]
+        if open_legs + len(legs) > self.cfg.get("bundle_max_open_legs", 80):
+            return False
+        guess = sum(l["ask"] for l in legs)
+        budget = min(float(self.cfg.get("paper_stake", 25)), self.cash(bot))
+        if guess <= 0 or budget <= 0:
+            return False
+        qty = math.floor(budget / guess * 100) / 100.0
+        if qty < 1:
+            return False
+        fills = []
+        for l in legs:
+            coef = l.get("fee_coef") if l.get("fee_coef") is not None else self.cfg.get("fee_coefficient", 0.07)
+            got = self._cost_for_qty(l["slug"], qty, coef)
+            if got is None:
+                self._skip("bundle: not enough for sale on every outcome")
+                return False
+            fills.append(got)
+        total = sum(c for c, f in fills)
+        if total > qty * self.cfg.get("bundle_max_cost", 0.97) or total > self.cash(bot):
+            self._skip("bundle: real cost too high")
+            return False
+        n = len(legs)
+        for i, (l, (cost, fees_)) in enumerate(zip(legs, fills)):
+            self._add_cash(bot, -cost)
+            self.con.execute(
+                "INSERT INTO paper_positions(bot, slug, title, url, game, side, qty, entry_px, entry_fee, cost, "
+                "opened_ts, exit_after, why, mark_px) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (bot, l["slug"], event_name + " - " + (l.get("title") or l["slug"]), market_url(l["slug"]), None,
+                 "YES", qty, (cost - fees_) / qty, fees_, cost, t, None,
+                 "bundle: %s (%d of %d, all cost %.0fc per $1)" % (event_name, i + 1, n, 100 * total / qty),
+                 l["bid"]))
+        log.info("PAPER Bundle Bot bought all %d outcomes of %s for %.1fc per $1", n, event_name[:60],
+                 100 * total / qty)
+        return True
+
+    # ---- Whale Follower ------------------------------------------------------ #
+    def whale_watch(self, current, t, full_title, market_url, game_of):
+        bot = "Whale Follower"
+        if bot not in self.enabled:
+            return
+        cfg = self.cfg
+        if not hasattr(self, "_whales"):
+            self._whales = {}      # slug -> (time, traded, mid)
+            self._whale_rotated = 0.0
+        size = cfg.get("whale_watch_size", 40)
+        # Drop markets that are gone, then every hour swap out the 10 quietest for new ones
+        for slug in [s for s in self._whales if s not in current]:
+            self._whales.pop(slug, None)
+        if t - self._whale_rotated > 3600 and len(self._whales) >= size:
+            self._whale_rotated = t
+            quiet = sorted(self._whales, key=lambda s: self._whales[s][3] if len(self._whales[s]) > 3 else 0)[:10]
+            for s in quiet:
+                self._whales.pop(s, None)
+        if len(self._whales) < size:
+            pool = []
+            for slug, p in current.items():
+                if slug in self._whales or not (0.10 <= p.get("mid", 0) <= 0.90):
+                    continue
+                title = full_title(slug, p.get("title") or "")
+                if self._pickable(p, t, title, 2, 7):
+                    pool.append(slug)
+            random.shuffle(pool)
+            for slug in pool[:size - len(self._whales)]:
+                self._whales[slug] = None
+        big = cfg.get("whale_min_contracts", 2000)
+        for slug in list(self._whales):
+            p = current.get(slug)
+            book = self.book(slug)
+            if not p or not book:
+                continue
+            traded = book.get("traded") or 0.0
+            prev = self._whales.get(slug)
+            busy = (prev[3] if prev and len(prev) > 3 else 0.0)
+            if prev and prev[1] is not None:
+                burst = traded - prev[1]
+                busy = 0.8 * busy + max(0.0, burst)
+                move = p["mid"] - prev[2]
+                if burst >= big and abs(move) >= cfg.get("whale_min_move_cents", 2) / 100.0:
+                    side = "YES" if move > 0 else "NO"
+                    title = full_title(slug, p.get("title") or "")
+                    if not self.is_live(p, title, t) and self.open_count(bot) < cfg.get("paper_max_open_per_bot", 15):
+                        self.buy(bot, p, side, None, "%.0f contracts traded in one scan, price %+.0fc: following" % (
+                            burst, move * 100), t, title, market_url(slug), game_of(slug) if game_of else None)
+            self._whales[slug] = (t, traded, p["mid"], busy)
 
     # ---- Longshot Fader ---------------------------------------------------- #
     def _pickable(self, p, t, title, min_h, max_days):
