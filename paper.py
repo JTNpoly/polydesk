@@ -40,8 +40,8 @@ BOTS = {
     "Favorites": "Priced 85-95c, toll is 1c, ends in 6 hours to 3 days, not a live game or crypto up/down: "
                  "buy the likely winner. Holds until the market ends.",
     "Momentum Live": "Like Momentum, but ONLY live games (sets, quarters, matches ending within 12 hours): "
-                     "bet the jump keeps going. Sells after 1 hour.",
-    "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 1 hour.",
+                     "bet the jump keeps going. Sells after 10 minutes.",
+    "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 10 minutes.",
 }
 
 
@@ -95,6 +95,12 @@ class PaperDesk:
         if added:  # the overall starting total is all the bots' starting money added up
             con.execute("UPDATE paper_wallet SET v=(SELECT SUM(v) FROM paper_wallet WHERE k LIKE 'start:%') "
                         "WHERE k='start'")
+            con.commit()
+        if not con.execute("SELECT 1 FROM paper_wallet WHERE k='reset_live_10min'").fetchone():
+            for bot in ("Momentum Live", "Snapback Live"):
+                con.execute("DELETE FROM paper_positions WHERE bot=?", (bot,))
+                con.execute("UPDATE paper_wallet SET v=? WHERE k=?", (each, "cash:" + bot))
+            con.execute("INSERT INTO paper_wallet VALUES ('reset_live_10min', 1)")
             con.commit()
         self.last_equity = 0.0
         self.enabled = set(cfg.get("paper_bots", list(BOTS)))
@@ -257,9 +263,10 @@ class PaperDesk:
             if abs(move_c) < max(10.0, 3 * toll):
                 return  # the move must be big enough to pay the toll several times over
             mom, snap = ("Momentum Live", "Snapback Live") if live else ("Momentum", "Snapback")
-            self.buy(mom, p, follow, 3600, "jumped %+.0fc, betting it keeps going" % move_c,
+            hold = self.cfg.get("paper_live_hold_minutes", 10) * 60 if live else 3600
+            self.buy(mom, p, follow, hold, "jumped %+.0fc, betting it keeps going" % move_c,
                      t, title, url, game)
-            self.buy(snap, p, fade, 3600, "jumped %+.0fc, betting it bounces back" % move_c,
+            self.buy(snap, p, fade, hold, "jumped %+.0fc, betting it bounces back" % move_c,
                      t, title, url, game)
         elif kind.startswith("gap vs") and not live:
             if abs(move_c) < toll + 2:
