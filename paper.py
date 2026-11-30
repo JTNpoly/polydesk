@@ -46,9 +46,9 @@ BOTS = {
     "Favorites": "Priced 85-95c, toll is 1c, ends in 6 hours to 3 days, no live games, crypto, table tennis "
                  "or esports: buy the likely winner. Holds until the result (waits up to 2 days for it).",
     "Dip Flipper": "Sports, not live, busy market, real toll 2c or less: price DROPPED 5c+ -> buy, betting it "
-                   "bounces back. Sells at +3c profit (after fees), price down 4c, or after 2 hours.",
+                   "bounces back. Sells when the price is up 6c (win) or down 6c (loss), or after 2 hours.",
     "Rise Flipper": "Same markets: price ROSE 5c+ -> buy, betting it keeps rising. "
-                    "Sells at +3c profit (after fees), price down 4c, or after 2 hours.",
+                    "Sells when the price is up 6c (win) or down 6c (loss), or after 2 hours.",
     "Momentum Live": "Like Momentum, but ONLY live games (sets, quarters, matches ending within 12 hours): "
                      "bet the jump keeps going. Sells after 10 minutes.",
     "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 10 minutes.",
@@ -387,14 +387,16 @@ class PaperDesk:
             self.con.execute("UPDATE paper_positions SET mark_px=? WHERE id=?", (mark, pos["id"]))
             reason = None
             if pos["bot"] in FLIPPERS:
-                # Profit target counts AFTER fees (in and out): a +3c price move is
+                # (net_c = profit after fees, kept for reference)
                 # only ~0c profit once the ~3.5c of round-trip fees are paid
                 price_move_c = (sell_px - pos["entry_px"]) * 100
                 fees_c = ((pos["entry_fee"] or 0) + (sell_fees or 0)) / pos["qty"] * 100
                 net_c = price_move_c - fees_c
-                if net_c >= self.cfg.get("flip_target_cents", 3):
+                # Win line and loss line are the SAME distance from the buy price (fair test).
+                # Fees still come out of the profit, so a win nets less than the move.
+                if price_move_c >= self.cfg.get("flip_target_move_cents", 6):
                     reason = "hit profit target"
-                elif price_move_c <= -self.cfg.get("flip_stop_cents", 4):
+                elif price_move_c <= -self.cfg.get("flip_stop_move_cents", 6):
                     reason = "hit stop loss"
             if pos["bot"] == "Store Bot" and not reason:
                 done = self._store_exit(pos, sell_px, t)
