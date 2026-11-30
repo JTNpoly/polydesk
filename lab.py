@@ -1039,6 +1039,24 @@ def render_wallet(con):
                     ("Cash", "$" + "{:,.2f}".format(cash), ""),
                     ("In open bets", "$%s (%d)" % ("{:,.2f}".format(held[0]), held[1]), "")):
         out.append("<div class='card'><div class='k'>%s</div><div class='v %s'>%s</div></div>" % (k, c, v))
+    # Same numbers for ONLY the bots still running (paused bots' old losses left out)
+    en = con.execute("SELECT v FROM status WHERE k='paper_enabled'").fetchone()
+    active = json.loads(en[0]) if en and en[0] else list(paper.BOTS)
+    a_start = a_val = 0.0
+    for bot in active:
+        bs = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("start:" + bot,)).fetchone()
+        bc = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone()
+        if not bs or not bc:
+            continue
+        bh = con.execute("SELECT COALESCE(SUM(qty*mark_px),0) FROM paper_positions WHERE bot=? AND status='open'",
+                         (bot,)).fetchone()[0]
+        a_start += bs[0]
+        a_val += bc[0] + bh
+    if a_start:
+        a_pnl = a_val - a_start
+        out.append("<div class='card'><div class='k'>Running bots only (%d)</div><div class='v %s'>%s$%s (%+.1f%%)"
+                   "</div></div>" % (len(active), cls(a_pnl), "+" if a_pnl >= 0 else "-",
+                                     "{:,.2f}".format(abs(a_pnl)), 100 * a_pnl / a_start))
     out.append("</div>")
     pts = [(r[0], r[1]) for r in con.execute("SELECT ts, equity FROM paper_equity ORDER BY ts")]
     out.append(equity_svg(pts[-2000:], start))
