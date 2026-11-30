@@ -71,15 +71,15 @@ class PaperDesk:
             v = con.execute("SELECT v FROM paper_wallet WHERE k='version'").fetchone()
         except Exception:
             pass
-        if not v or v[0] < 3:
+        if not v or v[0] < 4:
             # Version 3: honest fills (order book, no crumbs, real results). Start the practice over.
             con.executescript("DROP TABLE IF EXISTS paper_wallet; DROP TABLE IF EXISTS paper_positions; "
                               "DROP TABLE IF EXISTS paper_equity;")
         con.executescript(PAPER_SCHEMA)
         if not con.execute("SELECT 1 FROM paper_wallet WHERE k='version'").fetchone():
-            total = float(cfg.get("paper_start_cash", 1500))
-            each = total / len(BOTS)
-            con.execute("INSERT INTO paper_wallet VALUES ('version', 3)")
+            each = float(cfg.get("paper_start_cash", 1500)) / 4.0  # every bot gets $375
+            total = each * len(BOTS)
+            con.execute("INSERT INTO paper_wallet VALUES ('version', 4)")
             con.execute("INSERT INTO paper_wallet VALUES ('start', ?)", (total,))
             for bot in BOTS:
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
