@@ -36,8 +36,8 @@ BOTS = {
     "Snapback": "Same jump: bet it bounces back. Sells after 1 hour.",
     "Copycat": "Kalshi or main Polymarket prices it 5c+ differently (more than the toll), toll is 1c: "
                "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
-    "Favorites": "Priced 85-95c, toll is 1c, ends within 3 days, not a live game: buy the likely winner. "
-                 "Holds until the market ends.",
+    "Favorites": "Priced 85-95c, toll is 1c, ends in 6 hours to 3 days, not a live game or crypto up/down: "
+                 "buy the likely winner. Holds until the market ends.",
     "Momentum Live": "Like Momentum, but ONLY live games (sets, quarters, matches ending within 12 hours): "
                      "bet the jump keeps going. Sells after 1 hour.",
     "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 1 hour.",
@@ -97,6 +97,8 @@ class PaperDesk:
             con.commit()
         self.last_equity = 0.0
         self.enabled = set(cfg.get("paper_bots", list(BOTS)))
+        self.book_fn = None   # set by the lab: slug -> order book
+        self.skipped = {}     # why bots didn't buy, for the dashboard
 
     # ---- wallet --------------------------------------------------------- #
     def cash(self, bot=None):
@@ -123,32 +125,89 @@ class PaperDesk:
 
     # ---- buying and selling --------------------------------------------- #
     def buy(self, bot, p, side, hold_seconds, why, t, title=None, url=None, game=None):
-        """Buy YES or NO on market p with the standard stake. Returns True if bought."""
+        """
+        Buy YES or NO on market p for about the standard stake. Like real life, it can
+        only buy contracts that are actually for sale in the order book, and pays
+        more for each extra price level it has to reach. Returns True if bought.
+        """
         if bot not in self.enabled:
             return False
         if self.holds(bot, p["slug"]) or self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
             return False
         if self.game_count(bot, game) >= self.cfg.get("paper_max_per_game", 2):
             return False  # spread bets out: one game can't sink a bot
-        price = p["ask"] if side == "YES" else 1.0 - p["bid"]
-        if not (0.02 <= price <= 0.98):
+        seen = p["ask"] if side == "YES" else 1.0 - p["bid"]
+        if not (0.02 <= seen <= 0.98):
             return False
         coef = p.get("fee_coef") if p.get("fee_coef") is not None else self.cfg.get("fee_coefficient", 0.07)
-        per = price + fee(price, coef)
-        qty = int(self.cfg.get("paper_stake", 25) // per)
+        budget = min(float(self.cfg.get("paper_stake", 25)), self.cash(bot))
+
+        book = self.book_fn(p["slug"]) if self.book_fn else None
+        if book is None:
+            self.skipped["no order book"] = self.skipped.get("no order book", 0) + 1
+            return False  # can't see what's really for sale: don't pretend
+        levels = book["asks"] if side == "YES" else [(1.0 - px, q) for px, q in book["bids"]]
+        levels = sorted(l for l in levels if 0.02 <= l[0] <= 0.98)
+        if not levels:
+            self.skipped["nothing for sale"] = self.skipped.get("nothing for sale", 0) + 1
+            return False
+        best = levels[0][0]
+        if best > seen + 0.03:
+            self.skipped["price moved before buying"] = self.skipped.get("price moved before buying", 0) + 1
+            return False
+        max_px = best + self.cfg.get("paper_max_slippage", 0.02)
+        qty, cost, fees = 0, 0.0, 0.0
+        for px, avail in levels:
+            if px > max_px:
+                break
+            per = px + fee(px, coef)
+            n = int(min(avail, (budget - cost) // per))
+            if n <= 0:
+                break
+            qty += n
+            cost += n * per
+            fees += n * fee(px, coef)
         if qty < 1:
+            self.skipped["too few contracts for sale"] = self.skipped.get("too few contracts for sale", 0) + 1
             return False
-        cost = qty * per
-        if cost > self.cash(bot):
-            return False
+        avg = (cost - fees) / qty
         self._add_cash(bot, -cost)
         self.con.execute(
             "INSERT INTO paper_positions(bot, slug, title, url, game, side, qty, entry_px, entry_fee, cost, "
             "opened_ts, exit_after, why, mark_px) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (bot, p["slug"], title or p["title"], url, game, side, qty, price, qty * fee(price, coef),
+            (bot, p["slug"], title or p["title"], url, game, side, qty, avg, fees,
              cost, t, (t + hold_seconds) if hold_seconds else None, why, self._mark(p, side)))
-        log.info("PAPER %s bought %d %s @ %.2f  %s", bot, qty, side, price, (title or p["title"])[:60])
+        log.info("PAPER %s bought %d %s @ %.3f ($%.2f)  %s", bot, qty, side, avg, cost,
+                 (title or p["title"])[:60])
         return True
+
+    def sell_price(self, pos, mark, coef):
+        """
+        What selling all of a position would really fetch, walking down the order
+        book. Contracts nobody wants to buy get a pessimistic price.
+        Returns (average price, total fee).
+        """
+        book = self.book_fn(pos["slug"]) if self.book_fn else None
+        slip = self.cfg.get("paper_max_slippage", 0.02)
+        if book is None:
+            px = max(0.0, mark - 0.01)
+            return px, pos["qty"] * fee(px, coef)
+        levels = book["bids"] if pos["side"] == "YES" else [(1.0 - px, q) for px, q in book["asks"]]
+        levels = sorted(levels, reverse=True)
+        floor = (levels[0][0] - slip) if levels else max(0.0, mark - slip)
+        left, got, fees = pos["qty"], 0.0, 0.0
+        for px, avail in levels:
+            if px < floor or left <= 0:
+                break
+            n = min(left, int(avail))
+            got += n * px
+            fees += n * fee(px, coef)
+            left -= n
+        if left > 0:  # not enough buyers: the rest goes at a worse price
+            px = max(0.0, floor - slip)
+            got += left * px
+            fees += left * fee(px, coef)
+        return got / pos["qty"], fees
 
     def is_live(self, p, title, t):
         """True for games being played right now: their prices swing wildly."""
@@ -239,8 +298,9 @@ class PaperDesk:
                 target = float(pos["why"].split("|target=")[1])
                 if abs(p["mid"] - target) <= 0.01:
                     reason = "gap closed"
-            if reason and mark > 0:
-                self._close(pos, mark, pos["qty"] * fee(mark, coef), reason, t)
+            if reason:
+                px, fees = self.sell_price(pos, mark, coef)
+                self._close(pos, px, fees, reason, t)
 
         # Favorites bot looks for likely winners ending soon
         if "Favorites" in self.enabled:
@@ -250,8 +310,10 @@ class PaperDesk:
                 if bought >= 3 or self.open_count("Favorites") >= self.cfg.get("paper_max_open_per_bot", 15):
                     break
                 end = parse_ts(p.get("end"))
-                if not end or not (t < end <= soon):
-                    continue
+                if not end or not (t + 6 * 3600 < end <= soon):
+                    continue  # too far away, or so close it's basically a live game
+                if "up or down" in (p.get("title") or "").lower():
+                    continue  # 5-minute crypto coin flips are not "likely winners"
                 title = full_title(slug, p["title"])
                 if self.is_live(p, title, t):
                     continue

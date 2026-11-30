@@ -51,6 +51,21 @@ def stage_words(text):
     return out
 
 
+NAME_SKIP = {"will", "who", "which", "what", "when", "how", "the", "a", "an", "university", "of"}
+
+
+def name_words(text):
+    """Capitalized words (names of teams, players, places), normalized like tokens."""
+    out = set()
+    for i, w in enumerate(re.findall(r"[A-Za-z][A-Za-z.'&]*", text or "")):
+        if not w[0].isupper():
+            continue
+        t = tokens(w)
+        if t and t[0] not in NAME_SKIP:
+            out.add(t[0])
+    return out
+
+
 def tokens(text):
     text = (text or "").lower()
     text = text.replace("$", " ").replace(",", "").replace("%", " pct ")
@@ -185,6 +200,21 @@ def fetch_poly_intl(api, max_pages=300, page=500):
 # Matching
 # --------------------------------------------------------------------------- #
 
+def names_agree(us_title, other_title, us_tokens, other_tokens):
+    """
+    The team/player a market is about must be the same on both sides.
+    For "Something - Texas Tech", every word of "Texas Tech" must be in the other
+    question, and the other question can't name extra people/teams we don't have.
+    """
+    if " - " in us_title:
+        subject = us_title.rsplit(" - ", 1)[1]
+        need = {t for t in tokens(subject) if t not in NAME_SKIP}
+        if need and not need <= other_tokens:
+            return False
+    extra = name_words(other_title) - us_tokens
+    return not extra
+
+
 class Matcher:
     """Finds the same question on another exchange, by text similarity."""
 
@@ -233,6 +263,8 @@ class Matcher:
                 continue
             if ostages != stages:  # semifinal vs playoff, champion vs title game...
                 continue
+            if not names_agree(title, o["title"], tset, oset):
+                continue  # e.g. "Texas Tech" vs "Texas"
             if end and o["end"] and abs(end - o["end"]) > self.max_gap:
                 continue
             inter = len(tset & oset)

@@ -72,7 +72,8 @@ DEFAULT_CONFIG = {
     "paper_max_toll_cents": 1,       # bots only bet when the buy/sell gap is this small
     "paper_skip_live": True,         # bots skip games that are being played right now
     "paper_min_hours_left": 12,      # jump/gap bots skip markets ending sooner than this (usually live)
-    "paper_stale_hours": 4,          # a finished market with no result yet: sell at last price after this          # how similar two questions must be to count as the same
+    "paper_stale_hours": 4,          # a finished market with no result yet: sell at last price after this
+    "paper_max_slippage": 0.02,      # bots won't pay more than 2c above the best price on the order book          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -141,6 +142,23 @@ def fee(price, coef):
     if price is None:
         return 0.0
     return coef * price * (1.0 - price)
+
+
+def find_list(obj, key):
+    """First list stored under `key` anywhere in a JSON blob."""
+    if isinstance(obj, dict):
+        if isinstance(obj.get(key), list):
+            return obj[key]
+        for v in obj.values():
+            r = find_list(v, key)
+            if r is not None:
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = find_list(v, key)
+            if r is not None:
+                return r
+    return None
 
 
 def find_key(obj, key):
@@ -303,6 +321,9 @@ class Api:
     def market(self, slug):
         return self.get("/v1/market/slug/%s" % urllib.parse.quote(slug))
 
+    def book(self, slug):
+        return self.get("/v1/markets/%s/book" % urllib.parse.quote(slug))
+
 
 RECORD_RE = __import__("re").compile(r"^\d+(-\d+){1,2}$")  # team records like 10-2-2
 
@@ -432,6 +453,8 @@ class Lab:
         self.current = {}     # slug -> parsed market from the latest scan
         self.last_events = 0.0
         self.paper = paper.PaperDesk(self.con, cfg)
+        self.debug_raw = {}
+        self.paper.book_fn = self.book_levels
         self.event_titles = {}  # market slug -> its event's title
         self.event_slugs = {}   # market slug -> its event's slug (for links)
         self.samples = []       # a few raw markets with short names, for /debug
@@ -441,6 +464,50 @@ class Lab:
         if sources and (cfg["use_kalshi"] or cfg["use_polymarket"]):
             self.cross = sources.CrossMarkets(cfg, lambda base: Api(dict(cfg, api_base=base)))
             threading.Thread(target=self.cross_loop, daemon=True).start()
+
+    def remember_raw(self, kind, data):
+        """Keep a small raw sample of what the API sent, shown on /debug."""
+        try:
+            self.debug_raw[kind] = json.dumps(data, default=str)[:3000]
+            set_status(self.con, debug_raw=json.dumps(self.debug_raw))
+        except Exception:
+            pass
+
+    def book_levels(self, slug):
+        """
+        The order book for a market's YES side: how many contracts are really
+        for sale (asks) or wanted (bids) at each price. None if unavailable.
+        """
+        try:
+            data = self.api.book(slug)
+        except Exception as e:
+            log.warning("order book failed for %s: %s", slug, e)
+            return None
+        if not data:
+            return None
+        if "book" not in self.debug_raw:
+            self.remember_raw("book", data)
+
+        def side(keys):
+            for k in keys:
+                v = find_list(data, k)
+                if v is not None:
+                    out = []
+                    for lvl in v:
+                        if not isinstance(lvl, dict):
+                            continue
+                        px = to_price(lvl.get("px") or lvl.get("price") or lvl.get("p"))
+                        qty = to_num(lvl.get("qty") or lvl.get("quantity") or lvl.get("size") or lvl.get("shares"))
+                        if px is not None and qty:
+                            out.append((px, qty))
+                    return out
+            return []
+
+        bids = side(("bids", "bid", "buys"))
+        asks = side(("offers", "asks", "ask", "sells"))
+        if not bids and not asks:
+            return None
+        return {"bids": sorted(bids, reverse=True), "asks": sorted(asks)}
 
     def full_title(self, slug, title):
         ev = self.event_titles.get(slug)
@@ -520,6 +587,7 @@ class Lab:
             "SELECT m.slug, m.settle FROM markets m JOIN paper_positions p ON p.slug=m.slug "
             "WHERE p.status='open' AND m.settle IS NOT NULL")}
         self.paper.update(parsed, t0, self.full_title, self.market_url, settles, self.game_of)
+        set_status(self.con, paper_skipped=json.dumps(self.paper.skipped))
         if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:
             self.last_events = t0
             try:
@@ -746,10 +814,14 @@ class Lab:
             value = None
             try:
                 info = self.api.market(slug) or {}
+                if "market_info" not in self.debug_raw:
+                    self.remember_raw("market_info", info)
                 status = str(find_key(info, "status") or "").upper()
                 # Only trust a result once Polymarket says the market is really decided
                 if "RESOLVED" in status or "SETTLED" in status:
                     data = self.api.settlement(slug)
+                    if "settlement" not in self.debug_raw:
+                        self.remember_raw("settlement", data)
                     value = find_price(data) if data else None
             except Exception as e:
                 log.warning("settlement lookup failed for %s: %s", slug, e)
@@ -947,6 +1019,11 @@ def render_wallet(con):
 
     out.append("<h2>Bots</h2><p class='muted'>Each bot has its own pretend wallet, like separate players at a table, "
                "so their bets never cancel each other out.</p>")
+    sk = con.execute("SELECT v FROM status WHERE k='paper_skipped'").fetchone()
+    sk = json.loads(sk[0]) if sk and sk[0] else {}
+    if sk:
+        out.append("<p class='muted'>Bets the bots wanted but skipped (real-life check of the order book): %s</p>" % (
+            " &middot; ".join("%s: %d" % (esc(k), v) for k, v in sorted(sk.items(), key=lambda x: -x[1]))))
     out.append("<table><tr><th>Bot</th><th>Job card</th><th class='n'>Its wallet</th><th class='n'>Profit / loss</th>"
                "<th class='n'>Open</th><th class='n'>Finished</th><th class='n'>Win %</th></tr>")
     ranked = []
@@ -969,8 +1046,9 @@ def render_wallet(con):
     out.append("</table>")
 
     br = con.execute(
-        "SELECT bot, COALESCE(exit_why,'?') AS why, COUNT(*) AS n, SUM(pnl > 0) AS wins, SUM(pnl) AS total, "
-        "MAX(pnl) AS best FROM paper_positions WHERE status='closed' GROUP BY bot, why ORDER BY bot, total DESC").fetchall()
+        "SELECT bot, COALESCE(exit_why,'?') AS ended, COUNT(*) AS n, SUM(pnl > 0) AS wins, SUM(pnl) AS total, "
+        "MAX(pnl) AS best FROM paper_positions WHERE status='closed' "
+        "GROUP BY bot, COALESCE(exit_why,'?') ORDER BY bot, total DESC").fetchall()
     if br:
         out.append("<h2>Where each bot's profit came from</h2><p class='muted'>If one bot's profit comes from a few huge wins, "
                    "check those bets before trusting it.</p>")
@@ -979,7 +1057,7 @@ def render_wallet(con):
         for r in br:
             out.append("<tr><td>%s</td><td>%s</td><td class='n'>%d</td><td class='n'>%d</td>"
                        "<td class='n %s'>%+.2f</td><td class='n'>%+.2f</td></tr>" % (
-                           esc(r["bot"]), esc(r["why"]), r["n"], r["wins"] or 0, cls(r["total"] or 0),
+                           esc(r["bot"]), esc(r["ended"]), r["n"], r["wins"] or 0, cls(r["total"] or 0),
                            r["total"] or 0, r["best"] or 0))
         out.append("</table>")
         big = con.execute("SELECT * FROM paper_positions WHERE status='closed' ORDER BY pnl DESC LIMIT 8").fetchall()
@@ -1270,11 +1348,14 @@ def make_handler(cfg):
                 con = db_connect(cfg["db_path"])
                 try:
                     r = con.execute("SELECT v FROM status WHERE k='samples'").fetchone()
+                    r2 = con.execute("SELECT v FROM status WHERE k='debug_raw'").fetchone()
                 finally:
                     con.close()
                 items = json.loads(r[0]) if r else []
-                body = ("Raw samples of markets with short names (for Claude):\n\n" +
-                        "\n\n".join(items or ["none yet"])).encode()
+                raw = json.loads(r2[0]) if r2 else {}
+                body = ("Raw samples for Claude. Copy ALL of this text.\n\n"
+                        "== Markets with short names ==\n" + "\n\n".join(items or ["none yet"]) +
+                        "".join("\n\n== %s ==\n%s" % (k, v) for k, v in raw.items())).encode()
                 ctype = "text/plain; charset=utf-8"
             else:
                 try:
