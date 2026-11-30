@@ -1,3 +1,4 @@
 config.local.json
 lab.db*
 __pycache__/
+odds_api_key.txt

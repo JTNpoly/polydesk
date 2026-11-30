@@ -55,6 +55,9 @@ BOTS = {
     "Longshot Fader": "Sports, busy market, not live, ends in 12 hours to 7 days: when an underdog is priced "
                       "2-10c, bet AGAINST it (buy NO at 90-98c). People overpay for long shots. "
                       "Holds until the result (waits up to 2 days for it).",
+    "Sharp Picker": "NFL and NBA games: reads sharp sportsbooks (Pinnacle first) and works out each team's "
+                    "fair chance. If Polymarket sells a team 4c+ cheaper than that (after the fee), buy it. "
+                    "Holds until the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy market, not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
@@ -63,7 +66,7 @@ BOTS = {
 
 
 FLIPPERS = ("Dip Flipper", "Rise Flipper")
-HOLD_TO_END = ("Favorites", "Longshot Fader")   # these wait for the final result
+HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker")   # these wait for the final result
 
 
 # Markets that are really coin flips or live games in disguise (Favorites skips these)
@@ -470,6 +473,36 @@ class PaperDesk:
                              "WHERE id=?", (px, new_pnl, why, px, pos["id"]))
             log.info("PAPER %s late result for %s: %+.2f -> %+.2f", pos["bot"], pos["title"][:50],
                      pos["pnl"] or 0.0, new_pnl)
+
+    # ---- Sharp Picker ------------------------------------------------------ #
+    def sharp_bets(self, matches, current, t, full_title, market_url, game_of):
+        """matches: [(slug, team, fair chance, game)] from the sportsbooks."""
+        bot = "Sharp Picker"
+        if bot not in self.enabled:
+            return []
+        min_edge = self.cfg.get("sharp_min_edge_cents", 4) / 100.0
+        seen, bought = [], 0
+        for slug, team, fair, game in matches:
+            p = current.get(slug)
+            if not p:
+                continue
+            coef = p.get("fee_coef") if p.get("fee_coef") is not None else self.cfg.get("fee_coefficient", 0.07)
+            yes_px, no_px = p["ask"], 1.0 - p["bid"]
+            edge_yes = fair - yes_px - fee(yes_px, coef)
+            edge_no = (1.0 - fair) - no_px - fee(no_px, coef)
+            side, edge, px = ("YES", edge_yes, yes_px) if edge_yes >= edge_no else ("NO", edge_no, no_px)
+            seen.append({"slug": slug, "team": team, "game": game, "fair": fair, "bid": p["bid"], "ask": p["ask"],
+                         "side": side, "edge": edge})
+            if edge < min_edge or not (0.10 <= px <= 0.90) or bought >= 3:
+                continue
+            if self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
+                continue
+            why = "sportsbooks say %s %.0f%%, Polymarket %s %.0fc (edge %.0fc after fee)" % (
+                team, fair * 100, "YES" if side == "YES" else "NO", px * 100, edge * 100)
+            if self.buy(bot, p, side, None, why, t, full_title(slug, p.get("title") or ""), market_url(slug),
+                        game_of(slug) if game_of else None):
+                bought += 1
+        return seen
 
     # ---- Longshot Fader ---------------------------------------------------- #
     def _pickable(self, p, t, title, min_h, max_days):

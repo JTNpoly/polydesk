@@ -133,6 +133,18 @@ def self_check(cfg, db_connect):
             "%d markets with a result read; %d bets paid out by result; %d closed without a result (last day)" % (
                 settled, paid, noresult))
 
+        # 6b. Sportsbook Picker
+        row = con.execute("SELECT v FROM status WHERE k='sharp'").fetchone()
+        sh = json.loads(row[0]) if row and row[0] else None
+        if not sh or not sh.get("has_key"):
+            add("warn", "Sportsbook Picker", "no odds key yet (odds_api_key.txt)")
+        elif sh.get("error"):
+            add("warn", "Sportsbook Picker", sh["error"])
+        else:
+            add("ok", "Sportsbook Picker", "%d games read, %d Polymarket markets matched, %s free credits left" % (
+                sh.get("games", 0), sh.get("matched", 0),
+                "?" if sh.get("credits_left") is None else "%.0f" % sh["credits_left"]))
+
         # 7. Phone alerts
         add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",
             "on" if cfg.get("ntfy_topic") else "not set up")

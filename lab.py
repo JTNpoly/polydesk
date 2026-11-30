@@ -476,6 +476,13 @@ class Lab:
         self.cycles = 0
         self.cross = None
         self.cross_saved = 0.0
+        self.sharp = None
+        try:
+            import sharp
+            self.sharp = sharp.SharpOdds(cfg, HERE)
+        except Exception as e:
+            log.warning("Sportsbook Picker off: %s", e)
+        self.sharp_seen = []
         if sources and (cfg["use_kalshi"] or cfg["use_polymarket"]):
             self.cross = sources.CrossMarkets(cfg, lambda base: Api(dict(cfg, api_base=base)))
             threading.Thread(target=self.cross_loop, daemon=True).start()
@@ -603,6 +610,17 @@ class Lab:
             "SELECT m.slug, m.settle FROM markets m JOIN paper_positions p ON p.slug=m.slug "
             "WHERE p.status='open' AND m.settle IS NOT NULL")}
         self.paper.update(parsed, t0, self.full_title, self.market_url, settles, self.game_of)
+        if self.sharp:
+            try:
+                self.sharp.refresh(t0)
+                found = self.sharp.match(parsed, self.full_title, t0)
+                self.sharp_seen = self.paper.sharp_bets(found, parsed, t0, self.full_title, self.market_url,
+                                                        self.game_of)
+                st = self.sharp.status()
+                st["seen"] = sorted(self.sharp_seen, key=lambda x: -x["edge"])[:20]
+                set_status(self.con, sharp=json.dumps(st))
+            except Exception as e:
+                log.warning("Sportsbook Picker problem: %s", e)
         set_status(self.con, paper_skipped=json.dumps(self.paper.skipped),
                    paper_enabled=json.dumps(sorted(self.paper.enabled)))
         if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:
@@ -1108,6 +1126,27 @@ def render_wallet(con):
             "%s (buy at %.0fc, then sell at %.0fc)" % (
                 ("<a href='%s' target='_blank'>%s</a>" % (esc(r[1]), esc(r[0][:60]))) if r[1] else esc(r[0][:60]),
                 r[2] * 100, r[3] * 100) for r in offers))
+    sh = con.execute("SELECT v FROM status WHERE k='sharp'").fetchone()
+    sh = json.loads(sh[0]) if sh and sh[0] else None
+    if sh:
+        out.append("<h2>Sportsbook Picker: sportsbooks vs Polymarket</h2>")
+        if not sh.get("has_key"):
+            out.append("<p class='muted'>Waiting for the odds key (odds_api_key.txt on the server).</p>")
+        else:
+            out.append("<p class='muted'>%d games read from the sportsbooks, %d Polymarket markets matched. "
+                       "Free credits left this month: %s.%s</p>" % (
+                           sh.get("games", 0), sh.get("matched", 0),
+                           "?" if sh.get("credits_left") is None else "%.0f" % sh["credits_left"],
+                           (" <b>Problem:</b> " + esc(sh["error"])) if sh.get("error") else ""))
+            if sh.get("seen"):
+                out.append("<table><tr><th>Game</th><th>Team</th><th class='n'>Sportsbooks say</th>"
+                           "<th class='n'>Polymarket</th><th class='n'>Best edge</th></tr>")
+                for m in sh["seen"]:
+                    out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0f%%</td><td class='n'>%.0f-%.0fc</td>"
+                               "<td class='n %s'>%+.1fc (%s)</td></tr>" % (
+                                   esc(m["game"]), esc(m["team"]), m["fair"] * 100, m["bid"] * 100, m["ask"] * 100,
+                                   cls(m["edge"]), m["edge"] * 100, m["side"]))
+                out.append("</table>")
 
     br = con.execute(
         "SELECT bot, COALESCE(exit_why,'?') AS ended, COUNT(*) AS n, SUM(pnl > 0) AS wins, SUM(pnl) AS total, "
