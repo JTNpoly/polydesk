@@ -482,7 +482,7 @@ class PaperDesk:
             return []
         min_edge = self.cfg.get("sharp_min_edge_cents", 4) / 100.0
         seen, bought = [], 0
-        for slug, team, fair, game in matches:
+        for slug, team, fair, game, fresh in matches:
             p = current.get(slug)
             if not p:
                 continue
@@ -493,7 +493,7 @@ class PaperDesk:
             side, edge, px = ("YES", edge_yes, yes_px) if edge_yes >= edge_no else ("NO", edge_no, no_px)
             seen.append({"slug": slug, "team": team, "game": game, "fair": fair, "bid": p["bid"], "ask": p["ask"],
                          "side": side, "edge": edge})
-            if edge < min_edge or not (0.10 <= px <= 0.90) or bought >= 3:
+            if not fresh or edge < min_edge or not (0.10 <= px <= 0.90) or bought >= 3:
                 continue
             if self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
                 continue

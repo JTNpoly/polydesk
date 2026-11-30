@@ -32,6 +32,8 @@ BOOKS = ["pinnacle", "betonlineag", "lowvig", "draftkings", "fanduel", "betmgm",
 
 # Not a plain "who wins the game" market
 NOT_MONEYLINE = re.compile(r"(spread|total|over|under|points|handicap|margin|\bby\b|1st|first|2nd|second|"
+                           r"cover|reach|score|record|assists|rebounds|three|yards|touchdown|td|"
+                           r"third|fourth|3rd|4th|overtime|\bot\b|exact|both|"
                            r"half|quarter|period|inning|\+\d|-\d|\d\.5|mvp|season|champion|playoff|division|"
                            r"conference|super bowl|finals|series|draft|award|wins?\s+\d)", re.I)
 
@@ -154,9 +156,13 @@ class SharpOdds:
 
     # ---- finding the same game on Polymarket US ------------------------- #
     def match(self, current, full_title, t):
-        """Returns [(slug, team, fair_prob, game)] for plain 'who wins' markets."""
-        fresh = self.cfg.get("sharp_max_odds_age_minutes", 90) * 60
-        games = [g for g in self.games if t - g["fetched"] <= fresh and g["start"] > t + 15 * 60]
+        """
+        Returns [(slug, team, fair_prob, game, fresh)] for plain 'who wins the game' markets.
+        fresh = the sportsbook odds are recent enough to bet on.
+        """
+        fresh_s = self.cfg.get("sharp_max_odds_age_minutes", 90) * 60
+        games = [g for g in self.games if g["start"] > t + 15 * 60]
+        self.near = []
         if not games:
             self.matches = []
             return []
@@ -170,29 +176,47 @@ class SharpOdds:
                 continue
             title = full_title(slug, p.get("title") or "")
             low = title.lower()
+            teams_in = [(g, team) for n, lst in by_nick.items() if has_word(low, n) for g, team in lst]
+            pairs = {}
+            for g, team in teams_in:
+                pairs.setdefault(id(g), (g, set()))[1].add(team)
+            game = next((g for g, ts in pairs.values() if len(ts) == 2), None)
+            if not game:
+                continue  # doesn't mention both teams of one game
             if NOT_MONEYLINE.search(low):
                 continue
-            subject = low.rsplit(" - ", 1)[-1] if " - " in low else ""
-            if not subject:
+            # Which team is YES?
+            team, how = None, ""
+            if " - " in low:
+                subject = low.rsplit(" - ", 1)[-1]
+                named = [tm for tm in (game["home"], game["away"]) if has_word(subject, nick(tm))]
+                if len(named) == 1:
+                    team, how = named[0], "name at the end"
+            if not team:
+                m = re.match(r"\s*will (?:the )?(.+?) (?:beat|defeat|win (?:against|vs\.?|versus|over)) ", low)
+                if m:
+                    named = [tm for tm in (game["home"], game["away"]) if has_word(m.group(1), nick(tm))]
+                    if len(named) == 1:
+                        team, how = named[0], "will X beat Y"
+            if not team:
+                if len(self.near) < 8:
+                    self.near.append("can't tell which team YES is: " + title[:120])
                 continue
-            hits = [(g, team) for n, lst in by_nick.items() if has_word(subject, n) for g, team in lst]
-            if len(hits) != 1:
-                continue  # the market must be about exactly one team
-            g, team = hits[0]
-            other = g["away"] if team == g["home"] else g["home"]
-            if not has_word(low, nick(other)):
-                continue  # and must mention the team they're playing
             start = parse_ts(p.get("game_start"))
             end = parse_ts(p.get("end"))
-            if start and abs(start - g["start"]) > 8 * 3600:
-                continue  # different game between the same teams
-            if not start and not (end and g["start"] - 3600 <= end <= g["start"] + 3 * 86400):
+            if start and abs(start - game["start"]) > 8 * 3600:
+                if len(self.near) < 8:
+                    self.near.append("different game time: " + title[:120])
                 continue
-            found.append((slug, team, g["fair"][team], "%s @ %s" % (g["away"], g["home"])))
+            if not start and not (end and game["start"] - 3600 <= end <= game["start"] + 3 * 86400):
+                continue
+            found.append((slug, team, game["fair"][team], "%s @ %s" % (game["away"], game["home"]),
+                          t - game["fetched"] <= fresh_s))
         self.matches = found
         return found
 
     def status(self):
         return {"has_key": bool(self.key), "credits_left": self.credits_left, "error": self.error,
                 "games": len(self.games), "matched": len(self.matches),
+                "near_misses": getattr(self, "near", [])[:8],
                 "last_fetch": max(self.last_fetch.values()) if self.last_fetch else None}

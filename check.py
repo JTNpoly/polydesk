@@ -147,6 +147,8 @@ def self_check(cfg, db_connect):
             add("ok", "Sportsbook Picker", "%d games read, %d Polymarket markets matched, %s free credits left" % (
                 sh.get("games", 0), sh.get("matched", 0),
                 "?" if sh.get("credits_left") is None else "%.0f" % sh["credits_left"]))
+            for nm in sh.get("near_misses") or []:
+                lines.append("          near miss: " + nm)
 
         # 7. Phone alerts
         add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",
