@@ -1,0 +1,145 @@
+"""
+Self-check page for Poly Desk (/check).
+
+Runs a handful of health checks and returns plain text with [OK] / [WARN] /
+[PROBLEM] on each line, plus the robot's most recent warnings and errors.
+Made to be copied and pasted to Claude.
+"""
+
+import json
+import logging
+import time
+from collections import deque
+from datetime import datetime, timezone
+
+RECENT_PROBLEMS = deque(maxlen=30)  # last warnings/errors since the robot started
+
+
+class ProblemCatcher(logging.Handler):
+    """Remembers recent warnings and errors so /check can show them."""
+
+    def emit(self, record):
+        if record.levelno >= logging.WARNING:
+            try:
+                RECENT_PROBLEMS.append("%s %s %s" % (
+                    datetime.fromtimestamp(record.created, tz=timezone.utc).strftime("%m-%d %H:%M UTC"),
+                    record.levelname, record.getMessage()[:300]))
+            except Exception:
+                pass
+
+
+def install():
+    logging.getLogger().addHandler(ProblemCatcher())
+
+
+def _iso(ts):
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def self_check(cfg, db_connect):
+    con = db_connect(cfg["db_path"])
+    lines = []
+
+    def add(level, name, detail):
+        tag = {"ok": "[OK]     ", "warn": "[WARN]   ", "bad": "[PROBLEM]"}[level]
+        lines.append("%s %s: %s" % (tag, name, detail))
+
+    now = time.time()
+    try:
+        st = {r["k"]: r["v"] for r in con.execute("SELECT k, v FROM status")}
+
+        # 1. Is it scanning?
+        last = float(st["last_cycle"]) if st.get("last_cycle") else 0
+        prog = float(st["scan_progress_ts"]) if st.get("scan_progress_ts") else 0
+        newest = max(last, prog)
+        if not newest:
+            add("bad", "Scanning", "no scan has ever finished")
+        else:
+            age = (now - newest) / 60
+            add("bad" if age > 15 else "ok", "Scanning",
+                "last activity %.1f min ago, %s markets, last full scan took %ss" % (
+                    age, st.get("markets_tracked", "?"), st.get("cycle_seconds", "?")))
+
+        # 2. Are the websites answering?
+        req = float(st.get("api_requests") or 0)
+        err = float(st.get("api_errors") or 0)
+        rate = 100 * err / req if req else 0
+        add("ok" if rate < 2 else ("warn" if rate < 10 else "bad"), "Polymarket US errors",
+            "%.0f errors out of %.0f requests (%.1f%%)" % (err, req, rate))
+        if st.get("last_error"):
+            add("warn", "Last scan error", st["last_error"][:200])
+        cross = json.loads(st["cross"]) if st.get("cross") else None
+        if not cross:
+            add("warn", "Other exchanges", "not read yet")
+        else:
+            for name in ("Kalshi", "Polymarket"):
+                if name in cross.get("errors", {}):
+                    add("warn", name, "error: " + cross["errors"][name][:150])
+                elif name in cross.get("counts", {}):
+                    c = cross["counts"][name]
+                    add("ok", name, "%s markets read, %s matched" % (c["markets"], c["matched"]))
+
+        # 3. Does each piggy bank's math add up?
+        bad_math = []
+        for r in con.execute("SELECT k, v FROM paper_wallet WHERE k LIKE 'start:%'").fetchall():
+            bot, start = r["k"][6:], r["v"]
+            cash_row = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone()
+            cash = cash_row[0] if cash_row else 0
+            spent = con.execute("SELECT COALESCE(SUM(cost),0) FROM paper_positions WHERE bot=?",
+                                (bot,)).fetchone()[0]
+            back = con.execute("SELECT COALESCE(SUM(cost+pnl),0) FROM paper_positions "
+                               "WHERE bot=? AND status='closed'", (bot,)).fetchone()[0]
+            expected = start - spent + back
+            if abs(expected - cash) > 0.05 or cash < -0.01:
+                bad_math.append("%s (cash %.2f, expected %.2f)" % (bot, cash, expected))
+        add("bad" if bad_math else "ok", "Wallet math",
+            "; ".join(bad_math) if bad_math else "every bot's cash adds up")
+
+        # 4. Are any bets stuck?
+        stuck = con.execute("SELECT COUNT(*) FROM paper_positions WHERE status='open' "
+                            "AND exit_after IS NOT NULL AND exit_after < ?", (now - 15 * 60,)).fetchone()[0]
+        add("warn" if stuck else "ok", "Stuck bets",
+            ("%d bets are 15+ min past their sell time" % stuck) if stuck else "none past their sell time")
+        waiting = con.execute("SELECT COUNT(*) FROM paper_positions p JOIN markets m ON m.slug=p.slug "
+                              "WHERE p.status='open' AND m.open=0").fetchone()[0]
+        if waiting:
+            add("ok", "Waiting on results",
+                "%d bets in closed markets (paid out when results come, or sold after 4 hours)" % waiting)
+        nomark = con.execute("SELECT COUNT(*) FROM paper_positions WHERE status='open' "
+                             "AND mark_px IS NULL").fetchone()[0]
+        if nomark:
+            add("warn", "Bets with no value", "%d open bets have no 'worth now'" % nomark)
+
+        # 5. Is the order book being read?
+        sk = json.loads(st["paper_skipped"]) if st.get("paper_skipped") else {}
+        bought = con.execute("SELECT COUNT(*) FROM paper_positions WHERE opened_ts > ?",
+                             (now - 86400,)).fetchone()[0]
+        nob = sk.get("no order book", 0)
+        if nob and nob > bought:
+            add("bad", "Order book", "couldn't read it %d times (bought %d in the last day)" % (nob, bought))
+        else:
+            add("ok", "Order book", "readable (%d failures); bets in last day: %d; skips: %s" % (
+                nob, bought, ", ".join("%s %d" % kv for kv in sk.items()) or "none"))
+
+        # 6. Are final results being read?
+        settled = con.execute("SELECT COUNT(*) FROM markets WHERE settle IS NOT NULL").fetchone()[0]
+        paid = con.execute("SELECT COUNT(*) FROM paper_positions WHERE exit_why LIKE 'market ended%'").fetchone()[0]
+        noresult = con.execute("SELECT COUNT(*) FROM paper_positions WHERE exit_why LIKE 'market closed, no result%' "
+                               "AND closed_ts > ?", (now - 86400,)).fetchone()[0]
+        add("ok" if (settled or not noresult) else "warn", "Final results",
+            "%d markets with a result read; %d bets paid out by result; %d closed without a result (last day)" % (
+                settled, paid, noresult))
+
+        # 7. Phone alerts
+        add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",
+            "on" if cfg.get("ntfy_topic") else "not set up")
+    except Exception as e:
+        add("bad", "Self-check itself", "crashed: %s" % e)
+    finally:
+        con.close()
+
+    out = ["Poly Desk self-check  (%s)" % _iso(now), "Copy ALL of this text and paste it to Claude.", ""]
+    out += lines
+    out += ["", "Recent warnings/errors in the robot's diary (since its last restart, newest last):"]
+    out += list(RECENT_PROBLEMS) or ["  none"]
+    return "\n".join(out)

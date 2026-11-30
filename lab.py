@@ -40,6 +40,7 @@ except ImportError:  # sources.py missing: run without other exchanges
     sources = None
 import paper
 import alerts
+import check
 HORIZONS = [5, 60, 1440]  # minutes after a signal at which we check the price
 
 DEFAULT_CONFIG = {
@@ -1207,7 +1208,7 @@ def render_dashboard(cfg):
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
                "<meta http-equiv='refresh' content='60'><title>Poly Desk - Signal Lab</title>",
                "<style>%s</style></head><body>" % CSS]
-        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/prices'>Live prices</a></nav>")
+        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
         out.append("<span class='muted'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
         out.append("</header><main>")
@@ -1363,6 +1364,9 @@ def make_handler(cfg):
                     log.exception("prices page error")
                     body = ("Prices page error: %s" % esc(e)).encode()
                 ctype = "text/html; charset=utf-8"
+            elif self.path.startswith("/check"):
+                body = check.self_check(cfg, db_connect).encode("utf-8")
+                ctype = "text/plain; charset=utf-8"
             elif self.path.startswith("/debug"):
                 con = db_connect(cfg["db_path"])
                 try:
@@ -1440,6 +1444,7 @@ def cmd_run(cfg):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    check.install()
     cfg = load_config()
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     if cmd == "check":
