@@ -593,7 +593,8 @@ class Lab:
             "SELECT m.slug, m.settle FROM markets m JOIN paper_positions p ON p.slug=m.slug "
             "WHERE p.status='open' AND m.settle IS NOT NULL")}
         self.paper.update(parsed, t0, self.full_title, self.market_url, settles, self.game_of)
-        set_status(self.con, paper_skipped=json.dumps(self.paper.skipped))
+        set_status(self.con, paper_skipped=json.dumps(self.paper.skipped),
+                   paper_enabled=json.dumps(sorted(self.paper.enabled)))
         if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:
             self.last_events = t0
             try:
@@ -1046,10 +1047,16 @@ def render_wallet(con):
             "FROM paper_positions WHERE bot=?", (bot,)).fetchone()
         value = b_cash[0] + r[3]
         ranked.append((value - b_start[0], bot, job, b_start[0], value, r[0] or 0, r[1] or 0, r[2] or 0))
+    en = con.execute("SELECT v FROM status WHERE k='paper_enabled'").fetchone()
+    enabled = set(json.loads(en[0])) if en and en[0] else set(paper.BOTS)
     for b_pnl, bot, job, b_start, value, n_open, n_closed, wins in sorted(ranked, reverse=True):
+        if bot not in enabled:
+            bot_label = bot + " <span class='pill'>paused</span>"
+        else:
+            bot_label = bot
         out.append("<tr><td><b>%s</b></td><td class='muted'>%s</td><td class='n'>$%s</td>"
                    "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td></tr>" % (
-                       bot, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
+                       bot_label, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
                        n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-"))
     out.append("</table>")
 
