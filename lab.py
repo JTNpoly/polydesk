@@ -1047,6 +1047,17 @@ def equity_svg(points, start):
         pad, "{:,.0f}".format(hi), pad, h - 6, "{:,.0f}".format(lo))
 
 
+def since_fix(con, bot, total_pnl):
+    """Profit counting only bets made after the bot's rules were last fixed (temporary column)."""
+    since = paper.parse_ts(paper.RULES_CHANGED.get(bot))
+    if not since:
+        return "<td class='n muted'>same</td>"
+    r = con.execute(
+        "SELECT COALESCE(SUM(CASE WHEN status='closed' THEN pnl ELSE qty*mark_px - cost END), 0), COUNT(*) "
+        "FROM paper_positions WHERE bot=? AND opened_ts >= ?", (bot, since)).fetchone()
+    return "<td class='n %s'>%+.2f <span class='muted'>(%d bets)</span></td>" % (cls(r[0]), r[0], r[1])
+
+
 def luck_meter(con, bot):
     """
     Is a bot's result real, or could plain luck explain it? Looks at every finished
@@ -1130,7 +1141,7 @@ def render_wallet(con):
         out.append("<p class='muted'>Bets the bots wanted but skipped (real-life check of the order book): %s</p>" % (
             " &middot; ".join("%s: %d" % (esc(k), v) for k, v in sorted(sk.items(), key=lambda x: -x[1]))))
     out.append("<table><tr><th>Bot</th><th>Job card</th><th class='n'>Its wallet</th><th class='n'>Profit / loss</th>"
-               "<th class='n'>Open</th><th class='n'>Finished</th><th class='n'>Win %</th><th>Luck meter</th></tr>")
+               "<th class='n'>Open</th><th class='n'>Finished</th><th class='n'>Win %</th><th class='n'>Profit since fix</th><th>Luck meter</th></tr>")
     ranked = []
     for bot, job in paper.BOTS.items():
         b_start = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("start:" + bot,)).fetchone()
@@ -1154,7 +1165,7 @@ def render_wallet(con):
                    "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td>" % (
                        bot_label, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
                        n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-")
-                   + luck_meter(con, bot))
+                   + since_fix(con, bot, b_pnl) + luck_meter(con, bot))
     out.append("</table>")
     try:
         offers = con.execute("SELECT title, url, px, sell_px, placed_ts FROM paper_orders "
