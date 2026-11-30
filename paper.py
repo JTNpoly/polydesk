@@ -39,10 +39,17 @@ BOTS = {
                "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
     "Favorites": "Priced 85-95c, toll is 1c, ends in 6 hours to 3 days, not a live game or crypto up/down: "
                  "buy the likely winner. Holds until the market ends.",
+    "Dip Flipper": "Sports, not live, busy market, real toll 2c or less: price DROPPED 5c+ -> buy, betting it "
+                   "bounces back. Sells at +3c profit (after fees), price down 4c, or after 2 hours.",
+    "Rise Flipper": "Same markets: price ROSE 5c+ -> buy, betting it keeps rising. "
+                    "Sells at +3c profit (after fees), price down 4c, or after 2 hours.",
     "Momentum Live": "Like Momentum, but ONLY live games (sets, quarters, matches ending within 12 hours): "
                      "bet the jump keeps going. Sells after 10 minutes.",
     "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 10 minutes.",
 }
+
+
+FLIPPERS = ("Dip Flipper", "Rise Flipper")
 
 
 LIVE_WORDS = re.compile(r"\b(quarter|half|halftime|period|inning|innings|sets?|maps?|tiebreak|"
@@ -71,7 +78,7 @@ class PaperDesk:
             v = con.execute("SELECT v FROM paper_wallet WHERE k='version'").fetchone()
         except Exception:
             pass
-        if not v or v[0] < 4:
+        if not v or v[0] < 5:
             # Version 3: honest fills (order book, no crumbs, real results). Start the practice over.
             con.executescript("DROP TABLE IF EXISTS paper_wallet; DROP TABLE IF EXISTS paper_positions; "
                               "DROP TABLE IF EXISTS paper_equity;")
@@ -79,7 +86,7 @@ class PaperDesk:
         if not con.execute("SELECT 1 FROM paper_wallet WHERE k='version'").fetchone():
             each = float(cfg.get("paper_start_cash", 1500)) / 4.0  # every bot gets $375
             total = each * len(BOTS)
-            con.execute("INSERT INTO paper_wallet VALUES ('version', 4)")
+            con.execute("INSERT INTO paper_wallet VALUES ('version', 5)")
             con.execute("INSERT INTO paper_wallet VALUES ('start', ?)", (total,))
             for bot in BOTS:
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
@@ -95,12 +102,6 @@ class PaperDesk:
         if added:  # the overall starting total is all the bots' starting money added up
             con.execute("UPDATE paper_wallet SET v=(SELECT SUM(v) FROM paper_wallet WHERE k LIKE 'start:%') "
                         "WHERE k='start'")
-            con.commit()
-        if not con.execute("SELECT 1 FROM paper_wallet WHERE k='reset_live_10min'").fetchone():
-            for bot in ("Momentum Live", "Snapback Live"):
-                con.execute("DELETE FROM paper_positions WHERE bot=?", (bot,))
-                con.execute("UPDATE paper_wallet SET v=? WHERE k=?", (each, "cash:" + bot))
-            con.execute("INSERT INTO paper_wallet VALUES ('reset_live_10min', 1)")
             con.commit()
         self.last_equity = 0.0
         self.enabled = set(cfg.get("paper_bots", list(BOTS)))
@@ -188,6 +189,13 @@ class PaperDesk:
         real_exit = next((px for px, q in exit_side if q >= enough), None)
         avg_in = (cost - fees) / qty
         max_toll = self.cfg.get("paper_max_real_toll_cents", 3) / 100.0
+        if bot in FLIPPERS:
+            max_toll = self.cfg.get("flip_max_toll_cents", 2) / 100.0
+            enough = qty  # real buyers must be able to take ALL of it back
+            real_exit = next((px for px, q in exit_side if q >= enough), None)
+            if book.get("traded", 0) < self.cfg.get("flip_min_traded", 2000):
+                self.skipped["flip: too quiet"] = self.skipped.get("flip: too quiet", 0) + 1
+                return False
         if hold_seconds and (real_exit is None or avg_in - real_exit > max_toll):
             # (Favorites holds to the end, so for it only the price paid matters)
             self.skipped["real toll too big"] = self.skipped.get("real toll too big", 0) + 1
@@ -275,6 +283,15 @@ class PaperDesk:
         toll = self.toll_cents(p)
         follow = "YES" if direction > 0 else "NO"
         fade = "NO" if direction > 0 else "YES"
+        if (kind == "line move" and not tag.startswith("jumped to 50c") and not live
+                and (p.get("category") or "").lower() == "sports"
+                and abs(move_c) >= self.cfg.get("flip_min_move_cents", 5)):
+            hold = self.cfg.get("flip_hold_minutes", 120) * 60
+            dip_side = "YES" if direction < 0 else "NO"   # buy whatever just got cheaper
+            self.buy("Dip Flipper", p, dip_side, hold, "moved %+.0fc, betting it bounces back" % move_c,
+                     t, title, url, game)
+            self.buy("Rise Flipper", p, follow, hold, "moved %+.0fc, betting it keeps going" % move_c,
+                     t, title, url, game)
         if kind == "line move" and not tag.startswith("jumped to 50c"):
             if abs(move_c) < max(10.0, 3 * toll):
                 return  # the move must be big enough to pay the toll several times over
@@ -322,7 +339,19 @@ class PaperDesk:
             mark = sell_px
             self.con.execute("UPDATE paper_positions SET mark_px=? WHERE id=?", (mark, pos["id"]))
             reason = None
-            if pos["exit_after"] and t >= pos["exit_after"]:
+            if pos["bot"] in FLIPPERS:
+                # Profit target counts AFTER fees (in and out): a +3c price move is
+                # only ~0c profit once the ~3.5c of round-trip fees are paid
+                price_move_c = (sell_px - pos["entry_px"]) * 100
+                fees_c = ((pos["entry_fee"] or 0) + (sell_fees or 0)) / pos["qty"] * 100
+                net_c = price_move_c - fees_c
+                if net_c >= self.cfg.get("flip_target_cents", 3):
+                    reason = "hit profit target"
+                elif price_move_c <= -self.cfg.get("flip_stop_cents", 4):
+                    reason = "hit stop loss"
+            if reason:
+                pass
+            elif pos["exit_after"] and t >= pos["exit_after"]:
                 reason = "time is up"
             elif pos["bot"] == "Copycat" and "|target=" in (pos["why"] or ""):
                 target = float(pos["why"].split("|target=")[1])

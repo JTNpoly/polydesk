@@ -77,6 +77,12 @@ DEFAULT_CONFIG = {
     "paper_max_slippage": 0.02,      # bots won't pay more than 2c above the best price on the order book
     "paper_min_fill": 0.5,           # skip if less than half the bet size is really for sale near the best price
     "paper_max_real_toll_cents": 3,  # skip if real buyers would pay us back more than 3c less than we paid
+    "flip_min_move_cents": 5,        # Flippers: a move this big (in 10 min) starts a flip
+    "flip_target_cents": 3,          # Flippers: sell when up this much
+    "flip_stop_cents": 4,            # Flippers: sell when down this much
+    "flip_hold_minutes": 120,        # Flippers: sell after this long no matter what
+    "flip_max_toll_cents": 2,        # Flippers: real buyers must be within 2c of what we paid
+    "flip_min_traded": 2000,         # Flippers: market must have traded at least this many contracts ever
     "closed_after_missing_minutes": 20,  # a market missing from scans this long is treated as closed          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
@@ -515,7 +521,8 @@ class Lab:
         asks = side(("offers", "asks", "ask", "sells"))
         if not bids and not asks:
             return None
-        return {"bids": sorted(bids, reverse=True), "asks": sorted(asks)}
+        traded = to_num(find_key(data, "sharesTraded")) or 0.0
+        return {"bids": sorted(bids, reverse=True), "asks": sorted(asks), "traded": traded}
 
     def full_title(self, slug, title):
         ev = self.event_titles.get(slug)
