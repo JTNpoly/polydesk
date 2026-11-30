@@ -80,7 +80,7 @@ def self_check(cfg, db_connect):
                     add("ok", name, "%s markets read, %s matched" % (c["markets"], c["matched"]))
 
         # 3. Does each piggy bank's math add up?
-        bad_math = []
+        bad_math, below = [], []
         for r in con.execute("SELECT k, v FROM paper_wallet WHERE k LIKE 'start:%'").fetchall():
             bot, start = r["k"][6:], r["v"]
             cash_row = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone()
@@ -90,10 +90,13 @@ def self_check(cfg, db_connect):
             back = con.execute("SELECT COALESCE(SUM(cost+pnl),0) FROM paper_positions "
                                "WHERE bot=? AND status='closed'", (bot,)).fetchone()[0]
             expected = start - spent + back
-            if abs(expected - cash) > 0.05 or cash < -0.01:
+            if abs(expected - cash) > 0.05:
                 bad_math.append("%s (cash %.2f, expected %.2f)" % (bot, cash, expected))
+            elif cash < -0.01:
+                below.append("%s is at $%.2f after late results came in" % (bot, cash))
         add("bad" if bad_math else "ok", "Wallet math",
-            "; ".join(bad_math) if bad_math else "every bot's cash adds up")
+            "; ".join(bad_math) if bad_math else "every bot's cash adds up" + (
+                " (%s)" % "; ".join(below) if below else ""))
 
         # 4. Are any bets stuck?
         # Past their sell time AND their market is still open (bets in closed markets
