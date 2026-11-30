@@ -1076,6 +1076,16 @@ def render_wallet(con):
                        bot_label, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
                        n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-"))
     out.append("</table>")
+    try:
+        offers = con.execute("SELECT title, url, px, sell_px, placed_ts FROM paper_orders "
+                             "ORDER BY placed_ts DESC LIMIT 10").fetchall()
+    except Exception:
+        offers = []
+    if offers:
+        out.append("<p class='muted'><b>Store Bot offers waiting for a seller:</b> %s</p>" % " &middot; ".join(
+            "%s (buy at %.0fc, then sell at %.0fc)" % (
+                ("<a href='%s' target='_blank'>%s</a>" % (esc(r[1]), esc(r[0][:60]))) if r[1] else esc(r[0][:60]),
+                r[2] * 100, r[3] * 100) for r in offers))
 
     br = con.execute(
         "SELECT bot, COALESCE(exit_why,'?') AS ended, COUNT(*) AS n, SUM(pnl > 0) AS wins, SUM(pnl) AS total, "

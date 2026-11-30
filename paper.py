@@ -10,6 +10,7 @@ Each bot has a "job card": a simple rule saying when to buy and when to sell.
 
 import logging
 import math
+import random
 import re
 import time
 from datetime import datetime
@@ -29,6 +30,11 @@ CREATE TABLE IF NOT EXISTS paper_positions (
 );
 CREATE INDEX IF NOT EXISTS pp_status ON paper_positions(status);
 CREATE TABLE IF NOT EXISTS paper_equity (ts REAL PRIMARY KEY, equity REAL, cash REAL);
+CREATE TABLE IF NOT EXISTS paper_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot TEXT, slug TEXT, title TEXT, url TEXT, game TEXT, side TEXT,
+    px REAL, qty REAL, sell_px REAL, placed_ts REAL
+);
 """
 
 BOTS = {
@@ -46,10 +52,18 @@ BOTS = {
     "Momentum Live": "Like Momentum, but ONLY live games (sets, quarters, matches ending within 12 hours): "
                      "bet the jump keeps going. Sells after 10 minutes.",
     "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 10 minutes.",
+    "Longshot Fader": "Sports, busy market, not live, ends in 12 hours to 7 days: when an underdog is priced "
+                      "2-10c, bet AGAINST it (buy NO at 90-98c). People overpay for long shots. "
+                      "Holds until the result (waits up to 2 days for it).",
+    "Store Bot": "Acts like the store, not the shopper. Sports, busy market, not live, gap between buyers and "
+                 "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
+                 "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
+                 "loss if the price drops 4c or after 2 hours. (Practice fills are a guess: rougher score.)",
 }
 
 
 FLIPPERS = ("Dip Flipper", "Rise Flipper")
+HOLD_TO_END = ("Favorites", "Longshot Fader")   # these wait for the final result
 
 
 # Markets that are really coin flips or live games in disguise (Favorites skips these)
@@ -112,6 +126,29 @@ class PaperDesk:
         self.enabled = set(cfg.get("paper_bots", list(BOTS)))
         self.book_fn = None   # set by the lab: slug -> order book
         self.skipped = {}     # why bots didn't buy, for the dashboard
+        self._books = {}      # slug -> (time, book): don't ask for the same book twice in one scan
+
+    def book(self, slug):
+        if not self.book_fn:
+            return None
+        hit = self._books.get(slug)
+        if hit and time.time() - hit[0] < 20:
+            return hit[1]
+        b = self.book_fn(slug)
+        self._books[slug] = (time.time(), b)
+        if len(self._books) > 500:
+            self._books.clear()
+        return b
+
+    def _skip(self, why):
+        self.skipped[why] = self.skipped.get(why, 0) + 1
+
+    def real_best(self, book, side, min_qty):
+        """Best real (not crumb) YES price on one side of the book: 'bids' or 'asks'."""
+        for px, q in book[side]:
+            if q >= min_qty and 0.01 <= px <= 0.99:
+                return px
+        return None
 
     # ---- wallet --------------------------------------------------------- #
     def cash(self, bot=None):
@@ -155,7 +192,7 @@ class PaperDesk:
         coef = p.get("fee_coef") if p.get("fee_coef") is not None else self.cfg.get("fee_coefficient", 0.07)
         budget = min(float(self.cfg.get("paper_stake", 25)), self.cash(bot))
 
-        book = self.book_fn(p["slug"]) if self.book_fn else None
+        book = self.book(p["slug"])
         if book is None:
             self.skipped["no order book"] = self.skipped.get("no order book", 0) + 1
             return False  # can't see what's really for sale: don't pretend
@@ -201,6 +238,9 @@ class PaperDesk:
             if book.get("traded", 0) < self.cfg.get("flip_min_traded", 2000):
                 self.skipped["flip: too quiet"] = self.skipped.get("flip: too quiet", 0) + 1
                 return False
+        if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 2000):
+            self._skip("longshot: too quiet")
+            return False
         if hold_seconds and (real_exit is None or avg_in - real_exit > max_toll):
             # (Favorites holds to the end, so for it only the price paid matters)
             self.skipped["real toll too big"] = self.skipped.get("real toll too big", 0) + 1
@@ -222,7 +262,7 @@ class PaperDesk:
         book. Contracts nobody wants to buy get a pessimistic price.
         Returns (average price, total fee).
         """
-        book = self.book_fn(pos["slug"]) if self.book_fn else None
+        book = self.book(pos["slug"])
         slip = self.cfg.get("paper_max_slippage", 0.02)
         if book is None:
             px = max(0.0, mark - 0.01)
@@ -330,7 +370,7 @@ class PaperDesk:
                     continue
                 seen = self.con.execute("SELECT last_seen FROM markets WHERE slug=?", (pos["slug"],)).fetchone()
                 gone_for = t - seen[0] if seen and seen[0] else 0
-                wait_h = (self.cfg.get("paper_favorites_wait_hours", 48) if pos["bot"] == "Favorites"
+                wait_h = (self.cfg.get("paper_favorites_wait_hours", 48) if pos["bot"] in HOLD_TO_END
                           else self.cfg.get("paper_stale_hours", 4))
                 if gone_for > wait_h * 3600:
                     # Closed, but no official result yet: sell at the last price we saw
@@ -356,6 +396,11 @@ class PaperDesk:
                     reason = "hit profit target"
                 elif price_move_c <= -self.cfg.get("flip_stop_cents", 4):
                     reason = "hit stop loss"
+            if pos["bot"] == "Store Bot" and not reason:
+                done = self._store_exit(pos, sell_px, t)
+                if done == "sold":
+                    continue
+                reason = done
             if reason:
                 pass
             elif pos["exit_after"] and t >= pos["exit_after"]:
@@ -390,11 +435,167 @@ class PaperDesk:
                                 game_of(slug) if game_of else None):
                         bought += 1
 
+        if "Longshot Fader" in self.enabled:
+            self._longshots(current, t, full_title, market_url, game_of)
+        if "Store Bot" in self.enabled:
+            self._store_orders(current, t)
+            self._store_new_offers(current, t, full_title, market_url, game_of)
+
         # Equity snapshot every 5 minutes, for the chart
         if t - self.last_equity >= 300:
             self.last_equity = t
             eq, cash = self.equity()
             self.con.execute("INSERT OR REPLACE INTO paper_equity VALUES (?,?,?)", (t, eq, cash))
+
+    # ---- Longshot Fader ---------------------------------------------------- #
+    def _pickable(self, p, t, title, min_h, max_days):
+        """Sports, not live, not a coin flip, ending in the window."""
+        if (p.get("category") or "").lower() != "sports":
+            return False
+        end = parse_ts(p.get("end"))
+        if not end or not (t + min_h * 3600 < end <= t + max_days * 86400):
+            return False
+        if COIN_FLIP_WORDS.search(title) or self.is_live(p, title, t):
+            return False
+        return True
+
+    def _longshots(self, current, t, full_title, market_url, game_of):
+        cfg = self.cfg
+        lo, hi = cfg.get("longshot_min_cents", 2) / 100.0, cfg.get("longshot_max_cents", 10) / 100.0
+        picks = []
+        for slug, p in current.items():
+            if not (lo <= p["bid"] <= hi) or p["ask"] - p["bid"] > 0.03:
+                continue  # the underdog's YES must be 2-10c, so NO costs 90-98c
+            title = full_title(slug, p.get("title") or "")
+            if self._pickable(p, t, title, 12, cfg.get("longshot_max_days", 7)) and not self.holds("Longshot Fader", slug):
+                picks.append((slug, p, title))
+        random.shuffle(picks)
+        bought = 0
+        for slug, p, title in picks[:cfg.get("longshot_books_per_scan", 8)]:
+            if bought >= 3 or self.open_count("Longshot Fader") >= cfg.get("paper_max_open_per_bot", 15):
+                break
+            if self.buy("Longshot Fader", p, "NO", None,
+                        "underdog priced %.0fc: betting against it" % (p["bid"] * 100), t,
+                        title, market_url(slug), game_of(slug) if game_of else None):
+                bought += 1
+
+    # ---- Store Bot ---------------------------------------------------------- #
+    def _store_counts(self, slug=None, game=None):
+        q = "SELECT COUNT(*) FROM paper_orders WHERE bot='Store Bot'"
+        if slug:
+            return self.con.execute(q + " AND slug=?", (slug,)).fetchone()[0]
+        if game:
+            return self.con.execute(q + " AND game=?", (game,)).fetchone()[0]
+        return self.con.execute(q).fetchone()[0]
+
+    def _store_new_offers(self, current, t, full_title, market_url, game_of):
+        cfg = self.cfg
+        bot = "Store Bot"
+        busy = self.open_count(bot) + self._store_counts()
+        if busy >= cfg.get("store_max_open", 10):
+            return
+        real_q = cfg.get("store_real_qty", 5)
+        picks = []
+        for slug, p in current.items():
+            if not (0.15 <= p.get("mid", 0) <= 0.85):
+                continue
+            title = full_title(slug, p.get("title") or "")
+            if not self._pickable(p, t, title, 12, cfg.get("store_max_days", 7)):
+                continue
+            if self.holds(bot, slug) or self._store_counts(slug=slug):
+                continue
+            if self.con.execute("SELECT 1 FROM paper_positions WHERE bot=? AND slug=? AND closed_ts>?",
+                                (bot, slug, t - cfg.get("store_cooldown_minutes", 120) * 60)).fetchone():
+                continue  # just traded here: don't jump straight back into a falling market
+            picks.append((slug, p, title))
+        random.shuffle(picks)
+        placed = 0
+        for slug, p, title in picks[:cfg.get("store_books_per_scan", 8)]:
+            if placed >= 2 or busy + placed >= cfg.get("store_max_open", 10):
+                break
+            game = game_of(slug) if game_of else None
+            if game and self.game_count(bot, game) + self._store_counts(game=game) >= cfg.get("paper_max_per_game", 2):
+                continue
+            book = self.book(slug)
+            if not book:
+                continue
+            if book.get("traded", 0) < cfg.get("store_min_traded", 2000):
+                self._skip("store: too quiet")
+                continue
+            bid = self.real_best(book, "bids", real_q)
+            ask = self.real_best(book, "asks", real_q)
+            if bid is None or ask is None:
+                continue
+            if (ask - bid) * 100 < cfg.get("store_min_gap_cents", 3) - 0.01:
+                self._skip("store: gap too small")
+                continue
+            px = round(bid + 0.01, 2)
+            sell = round(px + cfg.get("store_target_cents", 2) / 100.0, 2)
+            stake = min(float(cfg.get("paper_stake", 25)), self.cash(bot))
+            qty = math.floor(stake / px * 100) / 100.0
+            if qty <= 0 or sell > ask + 1e-9:
+                continue
+            self.con.execute(
+                "INSERT INTO paper_orders(bot, slug, title, url, game, side, px, qty, sell_px, placed_ts) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)", (bot, slug, title, market_url(slug), game, "YES", px, qty, sell, t))
+            log.info("PAPER Store Bot offers to buy %.2f YES @ %.2f  %s", qty, px, title[:60])
+            placed += 1
+
+    def _store_orders(self, current, t):
+        """Check waiting buy offers: did a seller take it, or should we give up?"""
+        cfg = self.cfg
+        bot = "Store Bot"
+        real_q = cfg.get("store_real_qty", 5)
+        for o in [dict(r) for r in self.con.execute("SELECT * FROM paper_orders WHERE bot=?", (bot,))]:
+            p = current.get(o["slug"])
+            why = None
+            if p is None:
+                why = "market gone"
+            elif t - o["placed_ts"] > cfg.get("store_order_minutes", 30) * 60:
+                why = "nobody took the offer"
+            book = None if why else self.book(o["slug"])
+            if not why and book:
+                ask = self.real_best(book, "asks", real_q)
+                bid = self.real_best(book, "bids", real_q)
+                if ask is not None and ask <= o["px"] + 1e-9:
+                    # A real seller is now willing to sell at our price or lower:
+                    # they would have sold to us. Count it as filled at OUR price.
+                    cost = o["qty"] * o["px"] * (1 + 0)   # no fee on a waiting (maker) offer
+                    if self.cash(bot) >= cost:
+                        self._add_cash(bot, -cost)
+                        self.con.execute(
+                            "INSERT INTO paper_positions(bot, slug, title, url, game, side, qty, entry_px, "
+                            "entry_fee, cost, opened_ts, exit_after, why, mark_px) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (bot, o["slug"], o["title"], o["url"], o["game"], "YES", o["qty"], o["px"], 0.0, cost, t,
+                             t + cfg.get("store_hold_minutes", 120) * 60,
+                             "offered %.0fc, a seller took it; asking %.0fc|sell=%.4f" % (
+                                 o["px"] * 100, o["sell_px"] * 100, o["sell_px"]), o["px"]))
+                        log.info("PAPER Store Bot filled %.2f YES @ %.2f  %s", o["qty"], o["px"], o["title"][:60])
+                    why = "filled"
+                elif bid is not None and bid > o["px"] + 0.01 + 1e-9:
+                    why = "price ran away"
+            if why:
+                self.con.execute("DELETE FROM paper_orders WHERE id=?", (o["id"],))
+                if why != "filled":
+                    self._skip("store: offer cancelled (%s)" % why)
+
+    def _store_exit(self, pos, sell_px, t):
+        """Sell offer for a filled Store Bot bet. Returns 'sold', a taker-exit reason, or None."""
+        cfg = self.cfg
+        target = float(pos["why"].split("|sell=")[1]) if "|sell=" in (pos["why"] or "") else None
+        book = self.book(pos["slug"])
+        if target is not None and book:
+            bid = self.real_best(book, "bids", max(cfg.get("store_real_qty", 5), 0))
+            if bid is not None and bid >= target - 1e-9:
+                # A real buyer now pays our asking price or more: they would have bought ours
+                self._close(pos, target, 0.0, "sold at our price (no fee)", t)
+                return "sold"
+        if (sell_px - pos["entry_px"]) * 100 <= -cfg.get("store_stop_cents", 4):
+            return "hit stop loss"
+        return None
+
+    def waiting_offers(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM paper_orders ORDER BY placed_ts DESC")]
 
     def equity(self):
         cash = self.cash()  # all bots together
