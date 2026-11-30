@@ -841,12 +841,15 @@ class Lab:
                     data = self.api.settlement(slug)
                     if "settlement" not in self.debug_raw:
                         self.remember_raw("settlement", data)
-                    value = find_price(data) if data else None
+                    # Only the official result field counts ({"settlement": 0 or 1}).
+                    # Never fall back to a price: that's the last trade, not who won.
+                    raw = find_key(data, "settlement") if data else None
+                    value = to_price(raw) if raw is not None else None
             except Exception as e:
                 log.warning("settlement lookup failed for %s: %s", slug, e)
             # A real result is a clean win (1) or loss (0); anything in between is not final
             if value is not None and not (value <= 0.02 or value >= 0.98):
-                log.warning("ignoring unclear result %.3f for %s", value, slug)
+                log.info("result not final yet (%.3f) for %s, will check again", value, slug)
                 value = None
             if value is not None:
                 value = 1.0 if value >= 0.98 else 0.0
