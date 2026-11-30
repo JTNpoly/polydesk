@@ -73,6 +73,13 @@ BOTS = {
 
 
 FLIPPERS = ("Dip Flipper", "Rise Flipper")
+# When a bot's rules were last changed in a big way: the luck meter only counts
+# bets made after this, so old broken rules don't count against (or for) it.
+RULES_CHANGED = {
+    "Dip Flipper": "2026-11-30T21:15:00+00:00",   # fair 6c win / 6c loss lines
+    "Rise Flipper": "2026-11-30T21:15:00+00:00",
+}
+
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
                "Whale Follower")   # these wait for the final result
 

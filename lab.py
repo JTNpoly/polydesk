@@ -1054,11 +1054,13 @@ def luck_meter(con, bot):
     Needs 20+ finished bets. With many bots running, one will look good by luck,
     so the bar for "probably real" is set high (2.5, not the usual 2).
     """
+    since = paper.parse_ts(paper.RULES_CHANGED.get(bot)) or 0
+    note = ", since rules fix" if since else ""
     pnls = [r[0] for r in con.execute("SELECT pnl FROM paper_positions WHERE bot=? AND status='closed' "
-                                      "AND pnl IS NOT NULL", (bot,))]
+                                      "AND pnl IS NOT NULL AND opened_ts >= ?", (bot, since))]
     n = len(pnls)
     if n < 20:
-        return "<td class='muted'>too early (%d/20 bets)</td></tr>" % n
+        return "<td class='muted'>too early (%d/20 bets%s)</td></tr>" % (n, note)
     mean = sum(pnls) / n
     var = sum((x - mean) ** 2 for x in pnls) / (n - 1)
     sd = var ** 0.5
@@ -1073,7 +1075,7 @@ def luck_meter(con, bot):
         txt, c = "looks bad, could still be luck", ""
     else:
         txt, c = "could be luck either way", "muted"
-    return "<td class='%s' title='score %.1f from %d bets'>%s</td></tr>" % (c, score, n, txt)
+    return "<td class='%s' title='score %.1f from %d bets'>%s%s</td></tr>" % (c, score, n, txt, (" (" + note[2:] + ")") if note else "")
 
 
 def render_wallet(con):
