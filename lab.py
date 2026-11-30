@@ -73,7 +73,9 @@ DEFAULT_CONFIG = {
     "paper_skip_live": True,         # bots skip games that are being played right now
     "paper_min_hours_left": 12,      # jump/gap bots skip markets ending sooner than this (usually live)
     "paper_stale_hours": 4,          # a finished market with no result yet: sell at last price after this
-    "paper_max_slippage": 0.02,      # bots won't pay more than 2c above the best price on the order book          # how similar two questions must be to count as the same
+    "paper_max_slippage": 0.02,      # bots won't pay more than 2c above the best price on the order book
+    "paper_min_fill": 0.5,           # skip if less than half the bet size is really for sale near the best price
+    "closed_after_missing_minutes": 20,  # a market missing from scans this long is treated as closed          # how similar two questions must be to count as the same
     "dashboard_port": 8080,
     "dashboard_user": "admin",
     "dashboard_password": "",
@@ -178,7 +180,7 @@ def find_key(obj, key):
     return None
 
 
-def find_price(obj, keys=("settlementPx", "px", "priceC", "price", "settlementPrice")):
+def find_price(obj, keys=("settlement", "settlementPx", "px", "priceC", "price", "settlementPrice")):
     """Search a JSON blob for the first settlement-looking price."""
     if isinstance(obj, dict):
         for k in keys:
@@ -355,7 +357,11 @@ def parse_market(m):
     ask = to_price(m.get("bestAskQuote"))
     if bid is None or ask is None or bid <= 0 or ask >= 1 or ask < bid:
         return None
-    title = m.get("question") or m.get("title") or slug
+    question = (m.get("question") or "").strip()
+    short = (m.get("title") or "").strip()
+    title = question or short or slug
+    if short and short.lower() not in title.lower():
+        title = "%s - %s" % (title, short)  # e.g. "Pro Football MVP - Trevor Lawrence"
     sub = (m.get("subtitle") or "").strip()
     if sub and sub not in title and not RECORD_RE.match(sub):
         title = "%s - %s" % (title, sub)
@@ -782,9 +788,11 @@ class Lab:
             "title=excluded.title, category=excluded.category, bid=excluded.bid, "
             "ask=excluded.ask, volume=excluded.volume, end_date=excluded.end_date, "
             "last_seen=excluded.last_seen, open=1", rows)
-        # Markets with signals that vanished from the open list are treated as closed
+        # A single scan sometimes misses a few markets, so only call a market
+        # closed once it has been missing for a while
         self.con.execute(
-            "UPDATE markets SET open=0 WHERE last_seen < ? AND open=1", (t - 1,))
+            "UPDATE markets SET open=0 WHERE last_seen < ? AND open=1",
+            (t - self.cfg.get("closed_after_missing_minutes", 20) * 60,))
 
     def mark_signals(self, t):
         """Record the price at each horizon after a signal."""
@@ -1084,7 +1092,7 @@ def render_wallet(con):
             name = esc(p["title"])
             if p["url"]:
                 name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
-            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%d</td><td class='n'>%.0f&cent;</td>"
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.2f</td><td class='n'>%.0f&cent;</td>"
                        "<td class='n'>%.0f&cent;</td><td class='n %s'>%+.2f</td><td>%s</td></tr>" % (
                            esc(p["bot"]), name, esc(p["side"]), p["qty"], p["entry_px"] * 100,
                            (p["mark_px"] or 0) * 100, cls(u), u, esc(iso(p["opened_ts"]))))

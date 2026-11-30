@@ -9,6 +9,7 @@ Each bot has a "job card": a simple rule saying when to buy and when to sell.
 """
 
 import logging
+import math
 import re
 import time
 from datetime import datetime
@@ -161,14 +162,16 @@ class PaperDesk:
             if px > max_px:
                 break
             per = px + fee(px, coef)
-            n = int(min(avail, (budget - cost) // per))
+            n = math.floor(min(avail, (budget - cost) / per) * 100) / 100.0  # 0.01-contract steps
             if n <= 0:
                 break
             qty += n
             cost += n * per
             fees += n * fee(px, coef)
-        if qty < 1:
-            self.skipped["too few contracts for sale"] = self.skipped.get("too few contracts for sale", 0) + 1
+        min_fill = self.cfg.get("paper_min_fill", 0.5) * budget
+        if cost < min_fill:
+            # Only crumbs for sale at this price (e.g. 0.01 of a contract): not a real chance
+            self.skipped["only crumbs for sale"] = self.skipped.get("only crumbs for sale", 0) + 1
             return False
         avg = (cost - fees) / qty
         self._add_cash(bot, -cost)
@@ -177,7 +180,7 @@ class PaperDesk:
             "opened_ts, exit_after, why, mark_px) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (bot, p["slug"], title or p["title"], url, game, side, qty, avg, fees,
              cost, t, (t + hold_seconds) if hold_seconds else None, why, self._mark(p, side)))
-        log.info("PAPER %s bought %d %s @ %.3f ($%.2f)  %s", bot, qty, side, avg, cost,
+        log.info("PAPER %s bought %.2f %s @ %.3f ($%.2f)  %s", bot, qty, side, avg, cost,
                  (title or p["title"])[:60])
         return True
 
@@ -199,7 +202,7 @@ class PaperDesk:
         for px, avail in levels:
             if px < floor or left <= 0:
                 break
-            n = min(left, int(avail))
+            n = min(left, avail)
             got += n * px
             fees += n * fee(px, coef)
             left -= n
