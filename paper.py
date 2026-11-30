@@ -388,7 +388,6 @@ class PaperDesk:
             reason = None
             if pos["bot"] in FLIPPERS:
                 # (net_c = profit after fees, kept for reference)
-                # only ~0c profit once the ~3.5c of round-trip fees are paid
                 price_move_c = (sell_px - pos["entry_px"]) * 100
                 fees_c = ((pos["entry_fee"] or 0) + (sell_fees or 0)) / pos["qty"] * 100
                 net_c = price_move_c - fees_c
