@@ -203,7 +203,10 @@ class PaperDesk:
             return px, pos["qty"] * fee(px, coef)
         levels = book["bids"] if pos["side"] == "YES" else [(1.0 - px, q) for px, q in book["asks"]]
         levels = sorted(levels, reverse=True)
-        floor = (levels[0][0] - slip) if levels else max(0.0, mark - slip)
+        # Measure from the best price where a real amount is wanted, not a crumb
+        need = min(1.0, pos["qty"])
+        real = [px for px, q in levels if q >= need]
+        floor = (real[0] - slip) if real else max(0.0, mark - slip)
         left, got, fees = pos["qty"], 0.0, 0.0
         for px, avail in levels:
             if px < floor or left <= 0:
@@ -299,7 +302,11 @@ class PaperDesk:
                 continue
             if p.get("fee_coef") is not None:
                 coef = p["fee_coef"]
-            mark = self._mark(p, pos["side"])
+            top = self._mark(p, pos["side"])
+            # "Worth now" = what real buyers on the order book would pay for the whole
+            # position, not the top price (which can be a 0.01-contract crumb)
+            sell_px, sell_fees = self.sell_price(pos, top, coef) if self.book_fn else (top, None)
+            mark = sell_px
             self.con.execute("UPDATE paper_positions SET mark_px=? WHERE id=?", (mark, pos["id"]))
             reason = None
             if pos["exit_after"] and t >= pos["exit_after"]:
@@ -309,8 +316,9 @@ class PaperDesk:
                 if abs(p["mid"] - target) <= 0.01:
                     reason = "gap closed"
             if reason:
-                px, fees = self.sell_price(pos, mark, coef)
-                self._close(pos, px, fees, reason, t)
+                if sell_fees is None:
+                    sell_px, sell_fees = self.sell_price(pos, top, coef)
+                self._close(pos, sell_px, sell_fees, reason, t)
 
         # Favorites bot looks for likely winners ending soon
         if "Favorites" in self.enabled:

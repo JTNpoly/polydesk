@@ -1075,18 +1075,19 @@ def render_wallet(con):
                            esc(r["bot"]), esc(r["ended"]), r["n"], r["wins"] or 0, cls(r["total"] or 0),
                            r["total"] or 0, r["best"] or 0))
         out.append("</table>")
-        big = con.execute("SELECT * FROM paper_positions WHERE status='closed' ORDER BY pnl DESC LIMIT 8").fetchall()
-        out.append("<h2>Biggest pretend wins</h2><table><tr><th>Bot</th><th>Bet</th><th>Side</th>"
-                   "<th class='n'>Bought</th><th class='n'>Sold</th><th class='n'>Profit</th><th>How it ended</th></tr>")
-        for p in big:
-            name = esc(p["title"])
-            if p["url"]:
-                name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
-            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td>"
-                       "<td class='n %s'>%+.2f</td><td>%s</td></tr>" % (
-                           esc(p["bot"]), name, esc(p["side"]), p["entry_px"] * 100, (p["exit_px"] or 0) * 100,
-                           cls(p["pnl"] or 0), p["pnl"] or 0, esc(p["exit_why"])))
-        out.append("</table>")
+        for heading, order in (("Biggest pretend losses", "ASC"), ("Biggest pretend wins", "DESC")):
+            big = con.execute("SELECT * FROM paper_positions WHERE status='closed' ORDER BY pnl %s LIMIT 8" % order).fetchall()
+            out.append("<h2>%s</h2><table><tr><th>Bot</th><th>Bet</th><th>Side</th><th class='n'>Contracts</th>"
+                       "<th class='n'>Bought</th><th class='n'>Sold</th><th class='n'>Profit</th><th>How it ended</th></tr>" % heading)
+            for p in big:
+                name = esc(p["title"])
+                if p["url"]:
+                    name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
+                out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.2f</td><td class='n'>%.0f&cent;</td>"
+                           "<td class='n'>%.0f&cent;</td><td class='n %s'>%+.2f</td><td>%s</td></tr>" % (
+                               esc(p["bot"]), name, esc(p["side"]), p["qty"] or 0, p["entry_px"] * 100,
+                               (p["exit_px"] or 0) * 100, cls(p["pnl"] or 0), p["pnl"] or 0, esc(p["exit_why"])))
+            out.append("</table>")
 
     rows = con.execute("SELECT * FROM paper_positions WHERE status='open' ORDER BY opened_ts DESC LIMIT 60").fetchall()
     out.append("<h2>Open pretend bets</h2>")
