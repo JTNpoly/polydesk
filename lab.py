@@ -843,7 +843,11 @@ class Lab:
                         self.remember_raw("settlement", data)
                     # Only the official result field counts ({"settlement": 0 or 1}).
                     # Never fall back to a price: that's the last trade, not who won.
-                    raw = find_key(data, "settlement") if data else None
+                    raw = None
+                    if isinstance(data, dict):
+                        raw = data.get("settlement")
+                        if raw is None:
+                            raw = find_key(data, "settlement")
                     value = to_price(raw) if raw is not None else None
             except Exception as e:
                 log.warning("settlement lookup failed for %s: %s", slug, e)
