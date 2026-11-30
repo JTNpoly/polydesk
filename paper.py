@@ -38,6 +38,9 @@ BOTS = {
                "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
     "Favorites": "Priced 85-95c, toll is 1c, ends within 3 days, not a live game: buy the likely winner. "
                  "Holds until the market ends.",
+    "Momentum Live": "Like Momentum, but ONLY live games (sets, quarters, matches ending within 12 hours): "
+                     "bet the jump keeps going. Sells after 1 hour.",
+    "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 1 hour.",
 }
 
 
@@ -80,6 +83,17 @@ class PaperDesk:
             for bot in BOTS:
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("start:" + bot, each))
+            con.commit()
+        each = float(cfg.get("paper_start_cash", 1500)) / 4.0  # every bot gets the same $375
+        added = False
+        for bot in BOTS:
+            if not con.execute("SELECT 1 FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone():
+                con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
+                con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("start:" + bot, each))
+                added = True
+        if added:  # the overall starting total is all the bots' starting money added up
+            con.execute("UPDATE paper_wallet SET v=(SELECT SUM(v) FROM paper_wallet WHERE k LIKE 'start:%') "
+                        "WHERE k='start'")
             con.commit()
         self.last_equity = 0.0
         self.enabled = set(cfg.get("paper_bots", list(BOTS)))
@@ -167,11 +181,10 @@ class PaperDesk:
 
     # ---- bots: reacting to signals ---------------------------------------- #
     def on_signal(self, kind, tag, direction, p, t, title, url, gap_target=None, game=None, move_c=0.0):
-        if direction == 0 or self.is_live(p, title, t):
+        if direction == 0:
             return
         end = parse_ts(p.get("end"))
-        if end and end - t < self.cfg.get("paper_min_hours_left", 12) * 3600:
-            return  # ends very soon: almost always a game being played right now
+        live = self.is_live(p, title, t) or bool(end and end - t < self.cfg.get("paper_min_hours_left", 12) * 3600)
         spread_c = (p["ask"] - p["bid"]) * 100
         if spread_c > self.cfg.get("paper_max_toll_cents", 1) + 0.01:
             return  # toll too big: it eats the profit
@@ -181,11 +194,12 @@ class PaperDesk:
         if kind == "line move" and not tag.startswith("jumped to 50c"):
             if abs(move_c) < max(10.0, 3 * toll):
                 return  # the move must be big enough to pay the toll several times over
-            self.buy("Momentum", p, follow, 3600, "jumped %+.0fc, betting it keeps going" % move_c,
+            mom, snap = ("Momentum Live", "Snapback Live") if live else ("Momentum", "Snapback")
+            self.buy(mom, p, follow, 3600, "jumped %+.0fc, betting it keeps going" % move_c,
                      t, title, url, game)
-            self.buy("Snapback", p, fade, 3600, "jumped %+.0fc, betting it bounces back" % move_c,
+            self.buy(snap, p, fade, 3600, "jumped %+.0fc, betting it bounces back" % move_c,
                      t, title, url, game)
-        elif kind.startswith("gap vs"):
+        elif kind.startswith("gap vs") and not live:
             if abs(move_c) < toll + 2:
                 return  # the gap must be bigger than the toll
             why = "%s: %s" % (kind, tag)
