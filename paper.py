@@ -37,8 +37,8 @@ BOTS = {
     "Snapback": "Same jump: bet it bounces back. Sells after 1 hour.",
     "Copycat": "Kalshi or main Polymarket prices it 5c+ differently (more than the toll), toll is 1c: "
                "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
-    "Favorites": "Priced 85-95c, toll is 1c, ends in 6 hours to 3 days, not a live game or crypto up/down: "
-                 "buy the likely winner. Holds until the market ends.",
+    "Favorites": "Priced 85-95c, toll is 1c, ends in 6 hours to 3 days, no live games, crypto, table tennis "
+                 "or esports: buy the likely winner. Holds until the result (waits up to 2 days for it).",
     "Dip Flipper": "Sports, not live, busy market, real toll 2c or less: price DROPPED 5c+ -> buy, betting it "
                    "bounces back. Sells at +3c profit (after fees), price down 4c, or after 2 hours.",
     "Rise Flipper": "Same markets: price ROSE 5c+ -> buy, betting it keeps rising. "
@@ -50,6 +50,11 @@ BOTS = {
 
 
 FLIPPERS = ("Dip Flipper", "Rise Flipper")
+
+
+# Markets that are really coin flips or live games in disguise (Favorites skips these)
+COIN_FLIP_WORDS = re.compile(r"(up or down|upcoming|scheduled for|table.tennis|esports|ebattles|"
+                             r"\b(btc|eth|sol|xrp|doge|bitcoin|ethereum|solana)\b|price at|price on)", re.I)
 
 
 LIVE_WORDS = re.compile(r"\b(quarter|half|halftime|period|inning|innings|sets?|maps?|tiebreak|"
@@ -325,7 +330,9 @@ class PaperDesk:
                     continue
                 seen = self.con.execute("SELECT last_seen FROM markets WHERE slug=?", (pos["slug"],)).fetchone()
                 gone_for = t - seen[0] if seen and seen[0] else 0
-                if gone_for > self.cfg.get("paper_stale_hours", 4) * 3600:
+                wait_h = (self.cfg.get("paper_favorites_wait_hours", 48) if pos["bot"] == "Favorites"
+                          else self.cfg.get("paper_stale_hours", 4))
+                if gone_for > wait_h * 3600:
                     # Closed, but no official result yet: sell at the last price we saw
                     # so the bot isn't frozen (no fee, since this is only bookkeeping)
                     self._close(pos, pos["mark_px"] or 0.0, 0.0, "market closed, no result yet (last price)", t)
@@ -372,8 +379,8 @@ class PaperDesk:
                 end = parse_ts(p.get("end"))
                 if not end or not (t + 6 * 3600 < end <= soon):
                     continue  # too far away, or so close it's basically a live game
-                if "up or down" in (p.get("title") or "").lower():
-                    continue  # 5-minute crypto coin flips are not "likely winners"
+                if COIN_FLIP_WORDS.search(full_title(slug, p.get("title") or "")):
+                    continue  # crypto up/down, table tennis, esports: coin flips, not "likely winners"
                 title = full_title(slug, p["title"])
                 if self.is_live(p, title, t):
                     continue

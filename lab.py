@@ -74,6 +74,7 @@ DEFAULT_CONFIG = {
     "paper_skip_live": True,         # bots skip games that are being played right now
     "paper_min_hours_left": 12,      # jump/gap bots skip markets ending sooner than this (usually live)
     "paper_stale_hours": 4,          # a finished market with no result yet: sell at last price after this
+    "paper_favorites_wait_hours": 48,  # ...but Favorites waits this long for the real result
     "paper_max_slippage": 0.02,      # bots won't pay more than 2c above the best price on the order book
     "paper_min_fill": 0.5,           # skip if less than half the bet size is really for sale near the best price
     "paper_max_real_toll_cents": 3,  # skip if real buyers would pay us back more than 3c less than we paid

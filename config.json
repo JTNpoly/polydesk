@@ -12,5 +12,11 @@
   "signal_cooldown_minutes": 60,
   "dashboard_port": 8080,
   "paper_stake": 25,
-  "paper_live_hold_minutes": 10
+  "paper_live_hold_minutes": 10,
+  "paper_bots": [
+    "Dip Flipper",
+    "Rise Flipper",
+    "Copycat",
+    "Favorites"
+  ]
 }
