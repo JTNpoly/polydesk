@@ -357,6 +357,7 @@ class PaperDesk:
     # ---- every scan --------------------------------------------------------- #
     def update(self, current, t, full_title, market_url, settles, game_of=None):
         """current: slug -> market; settles: slug -> final price for finished markets."""
+        self.fix_late_results(t)
         positions = [dict(r) for r in self.con.execute(
             "SELECT * FROM paper_positions WHERE status='open'")]
         for pos in positions:
@@ -447,6 +448,28 @@ class PaperDesk:
             self.last_equity = t
             eq, cash = self.equity()
             self.con.execute("INSERT OR REPLACE INTO paper_equity VALUES (?,?,?)", (t, eq, cash))
+
+    def fix_late_results(self, t):
+        """
+        Bets that were closed at the 'last price' because no result had come yet:
+        once the real result arrives, redo them with the real payout (win $1 / lose $0).
+        """
+        try:
+            rows = [dict(r) for r in self.con.execute(
+                "SELECT p.*, m.settle AS settle FROM paper_positions p JOIN markets m ON m.slug=p.slug "
+                "WHERE p.status='closed' AND p.exit_why LIKE 'market closed, no result%' "
+                "AND m.settle IS NOT NULL")]
+        except Exception:
+            return
+        for pos in rows:
+            px = pos["settle"] if pos["side"] == "YES" else 1.0 - pos["settle"]
+            new_pnl = pos["qty"] * px - pos["cost"]
+            self._add_cash(pos["bot"], new_pnl - (pos["pnl"] or 0.0))
+            why = "market ended (%s, result came late)" % ("won" if px >= 0.5 else "lost")
+            self.con.execute("UPDATE paper_positions SET exit_px=?, exit_fee=0, pnl=?, exit_why=?, mark_px=? "
+                             "WHERE id=?", (px, new_pnl, why, px, pos["id"]))
+            log.info("PAPER %s late result for %s: %+.2f -> %+.2f", pos["bot"], pos["title"][:50],
+                     pos["pnl"] or 0.0, new_pnl)
 
     # ---- Longshot Fader ---------------------------------------------------- #
     def _pickable(self, p, t, title, min_h, max_days):

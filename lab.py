@@ -826,8 +826,10 @@ class Lab:
             "SELECT m.slug FROM markets m WHERE m.open=0 AND m.settle IS NULL "
             "AND (m.last_settle_check IS NULL OR m.last_settle_check < ?) "
             "AND (m.slug IN (SELECT slug FROM signals) "
-            "     OR m.slug IN (SELECT slug FROM paper_positions WHERE status='open')) LIMIT 50",
-            (t - gap,)).fetchall()
+            "     OR m.slug IN (SELECT slug FROM paper_positions WHERE status='open')"
+            "     OR m.slug IN (SELECT slug FROM paper_positions WHERE exit_why LIKE 'market closed, no result%' "
+            "                   AND closed_ts > ?)) LIMIT 50",
+            (t - gap, t - 14 * 86400)).fetchall()
         for r in rows:
             slug = r["slug"]
             value = None
