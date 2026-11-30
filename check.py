@@ -96,8 +96,11 @@ def self_check(cfg, db_connect):
             "; ".join(bad_math) if bad_math else "every bot's cash adds up")
 
         # 4. Are any bets stuck?
-        stuck = con.execute("SELECT COUNT(*) FROM paper_positions WHERE status='open' "
-                            "AND exit_after IS NOT NULL AND exit_after < ?", (now - 15 * 60,)).fetchone()[0]
+        # Past their sell time AND their market is still open (bets in closed markets
+        # are just waiting for the result, which is normal)
+        stuck = con.execute("SELECT COUNT(*) FROM paper_positions p LEFT JOIN markets m ON m.slug=p.slug "
+                            "WHERE p.status='open' AND p.exit_after IS NOT NULL AND p.exit_after < ? "
+                            "AND COALESCE(m.open, 1)=1", (now - 15 * 60,)).fetchone()[0]
         add("warn" if stuck else "ok", "Stuck bets",
             ("%d bets are 15+ min past their sell time" % stuck) if stuck else "none past their sell time")
         waiting = con.execute("SELECT COUNT(*) FROM paper_positions p JOIN markets m ON m.slug=p.slug "
