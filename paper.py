@@ -179,6 +179,19 @@ class PaperDesk:
             # Only crumbs for sale at this price (e.g. 0.01 of a contract): not a real chance
             self.skipped["only crumbs for sale"] = self.skipped.get("only crumbs for sale", 0) + 1
             return False
+
+        # The REAL toll: what real buyers (not crumbs) would pay us back right now.
+        # If they're far below what we're paying, we'd lose the gap the moment we buy.
+        exit_side = book["bids"] if side == "YES" else [(1.0 - px, q) for px, q in book["asks"]]
+        exit_side = sorted(exit_side, reverse=True)
+        enough = max(1.0, 0.5 * qty)
+        real_exit = next((px for px, q in exit_side if q >= enough), None)
+        avg_in = (cost - fees) / qty
+        max_toll = self.cfg.get("paper_max_real_toll_cents", 3) / 100.0
+        if hold_seconds and (real_exit is None or avg_in - real_exit > max_toll):
+            # (Favorites holds to the end, so for it only the price paid matters)
+            self.skipped["real toll too big"] = self.skipped.get("real toll too big", 0) + 1
+            return False
         avg = (cost - fees) / qty
         self._add_cash(bot, -cost)
         self.con.execute(
