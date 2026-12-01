@@ -154,6 +154,14 @@ def self_check(cfg, db_connect):
             "%d markets with a result read; %d bets paid out by result; %d closed without a result (last day)" % (
                 settled, paid, noresult))
 
+        # 5b. Fees: the numbers Polymarket sends per market (fee = number x contracts x price x (1 - price))
+        row = con.execute("SELECT v FROM status WHERE k='fee_seen'").fetchone()
+        if row and row[0]:
+            seen = json.loads(row[0])
+            top = sorted(seen.items(), key=lambda kv: -kv[1])[:4]
+            add("ok", "Fees", "fee numbers Polymarket sends: %s (fee = number x contracts x price x (1-price); "
+                "nothing taken from winnings at the end)" % ", ".join("%s on %d markets" % kv for kv in top))
+
         # 6a. Bet sanity: bets that look "valid" to a machine but are clearly not what a bot should buy
         import re as _re
         weird = []

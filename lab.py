@@ -62,7 +62,7 @@ DEFAULT_CONFIG = {
     "on_volume_min": 2000,           # a line move with this much volume = "on volume"
     "sum_gap_cents": 3,              # multi-outcome prices off from $1 by this much
     "events_every_minutes": 15,      # how often to run the multi-outcome check
-    "fee_coefficient": 0.07,         # taker fee per contract = coef * p * (1 - p)
+    "fee_coefficient": 0.06,         # fallback only (Polymarket US schedule); each market's own number wins
     "signal_cooldown_minutes": 60,   # one signal per market per type per hour
     "settle_check_minutes": 30,      # how often to look up results for closed markets
     "use_kalshi": True,              # compare prices with Kalshi
@@ -686,6 +686,14 @@ class Lab:
                 set_status(self.con, revenge=json.dumps(rs))
             except Exception as e:
                 log.warning("Revenge Bot problem: %s", e)
+        try:   # what fee numbers Polymarket is actually sending, for the self-check
+            seen = {}
+            for _p in parsed.values():
+                k = "none" if _p.get("fee_coef") is None else "%g" % _p["fee_coef"]
+                seen[k] = seen.get(k, 0) + 1
+            set_status(self.con, fee_seen=json.dumps(seen))
+        except Exception:
+            pass
         set_status(self.con, paper_skipped=json.dumps(self.paper.skipped),
                    paper_enabled=json.dumps(sorted(self.paper.enabled)))
         if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:

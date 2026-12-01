@@ -8,7 +8,7 @@
   "volume_spike_min": 5000,
   "on_volume_min": 2000,
   "sum_gap_cents": 3,
-  "fee_coefficient": 0.07,
+  "fee_coefficient": 0.06,
   "signal_cooldown_minutes": 60,
   "dashboard_port": 8080,
   "paper_stake": 10,
