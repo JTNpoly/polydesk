@@ -27,7 +27,10 @@
     "Consistency Checker",
     "Steam Chaser",
     "Deadline Decay",
-    "Revenge Bot"
+    "Revenge Bot",
+    "Rise Holder",
+    "Dip Holder",
+    "ESPN Odds Picker"
   ],
   "paper_max_open_per_bot": 37
 }

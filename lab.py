@@ -509,6 +509,7 @@ class Lab:
             import sharp as _sharp
             self.revenge = revenge.Rematches(cfg, self.con)
             self.revenge_matcher = _sharp.SharpOdds(cfg, HERE)   # same Polymarket game matching as the Sharp Picker
+            self.odds_matcher = _sharp.SharpOdds(cfg, HERE)      # for the ESPN Odds Picker
         except Exception as e:
             log.warning("Revenge Bot off: %s", e)
         if sources and (cfg["use_kalshi"] or cfg["use_polymarket"]):
@@ -674,8 +675,14 @@ class Lab:
                 found = self.revenge_matcher.match(parsed, self.full_title, t0) if games else []
                 info = {"%s @ %s" % (g["away"], g["home"]): g["revenge"] for g in games}
                 self.paper.revenge_bets(found, info, parsed, t0, self.full_title, self.market_url, self.game_of)
+                odds = self.revenge.odds_games(t0)
+                self.odds_matcher.games = odds
+                ofound = self.odds_matcher.match(parsed, self.full_title, t0) if odds else []
+                self.paper.odds_bets("ESPN Odds Picker", ofound, parsed, t0, self.full_title, self.market_url,
+                                     self.game_of, self.cfg.get("espn_min_edge_cents", 3))
                 rs = self.revenge.status(t0)
-                rs.update({"rematches": len(games), "matched": len(found)})
+                rs.update({"rematches": len(games), "matched": len(found), "odds_games": len(odds),
+                           "odds_matched": len(ofound)})
                 set_status(self.con, revenge=json.dumps(rs))
             except Exception as e:
                 log.warning("Revenge Bot problem: %s", e)

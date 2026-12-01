@@ -85,6 +85,13 @@ BOTS = {
     "Revenge Bot": "NBA, NHL, NFL rematches this season: if a team LOST BIG last time (10+ points, or 2+ goals "
                    "in the NHL), bet on it to win the rematch when it's priced 20-80c, the market is busy and the "
                    "game is 2+ hours away. Fans overrate the last result. Holds until the result.",
+    "Rise Holder": "Same trigger as Rise Flipper (sports, not live, price ROSE 5c+), but never sells: holds until "
+                   "the result, so the fee is paid once instead of twice.",
+    "Dip Holder": "Same trigger as Dip Flipper (sports, not live, price DROPPED 5c+, buys the cheaper side), but "
+                  "never sells: holds until the result, so the fee is paid once instead of twice.",
+    "ESPN Odds Picker": "NBA, NHL, NFL and college games: takes ESPN's free sportsbook odds (DraftKings), removes the "
+                        "bookmaker's cut to get each team's fair chance, and buys when Polymarket sells a team 3c+ "
+                        "cheaper (after the fee). Holds until the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (500+ traded), not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
@@ -101,7 +108,8 @@ RULES_CHANGED = {
 }
 
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
-               "Whale Follower", "Consistency Checker", "Steam Chaser", "Deadline Decay", "Revenge Bot")
+               "Whale Follower", "Consistency Checker", "Steam Chaser", "Deadline Decay", "Revenge Bot",
+               "Rise Holder", "Dip Holder", "ESPN Odds Picker")
 
 # "more than 221.5", "at least 3", "above 90,000": the number in a ladder question
 LADDER_RE = re.compile(r"\b(more than|at least|above|greater than|higher than)\s+\$?([0-9][0-9,]*(?:\.[0-9]+)?)", re.I)
@@ -318,6 +326,10 @@ class PaperDesk:
         if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 500):
             self._skip("longshot: too quiet")
             return False
+        if bot in ("Rise Holder", "Dip Holder", "ESPN Odds Picker") and book.get("traded", 0) < self.cfg.get(
+                "holder_min_traded", 500):
+            self._skip("%s: too quiet" % bot.split()[0].lower())
+            return False
         if bot == "Revenge Bot" and book.get("traded", 0) < self.cfg.get("revenge_min_traded", 500):
             self._skip("revenge: too quiet")
             return False
@@ -419,6 +431,11 @@ class PaperDesk:
             self.buy("Dip Flipper", p, dip_side, hold, "moved %+.0fc, betting it bounces back" % move_c,
                      t, title, url, game)
             self.buy("Rise Flipper", p, follow, hold, "moved %+.0fc, betting it keeps going" % move_c,
+                     t, title, url, game)
+            # Same trigger, but hold to the result: one fee instead of two
+            self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
+                     t, title, url, game)
+            self.buy("Rise Holder", p, follow, None, "moved %+.0fc, betting the move was right" % move_c,
                      t, title, url, game)
         if kind == "line move" and not tag.startswith("jumped to 50c"):
             if abs(move_c) < max(10.0, 3 * toll):
@@ -625,6 +642,32 @@ class PaperDesk:
             s.pop("p", None)
             s.pop("px", None)
         return seen
+
+    # ---- ESPN Odds Picker ------------------------------------------------------- #
+    def odds_bets(self, bot, matches, current, t, full_title, market_url, game_of, min_edge_c):
+        """Like the Sharp Picker: matches carry each team's fair chance from sportsbook odds."""
+        if bot not in self.enabled:
+            return
+        bought = 0
+        for m in matches:
+            slug, team, fair, game = m[0], m[1], m[2], m[3]
+            p = current.get(slug)
+            if not p:
+                continue
+            coef = p.get("fee_coef") if p.get("fee_coef") is not None else self.cfg.get("fee_coefficient", 0.07)
+            yes_px, no_px = p["ask"], 1.0 - p["bid"]
+            e_yes = fair - yes_px - fee(yes_px, coef)
+            e_no = (1.0 - fair) - no_px - fee(no_px, coef)
+            side, edge, px = ("YES", e_yes, yes_px) if e_yes >= e_no else ("NO", e_no, no_px)
+            if edge < min_edge_c / 100.0 or not (0.10 <= px <= 0.90):
+                continue
+            if bought >= 4 or self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 37):
+                break
+            why = "sportsbook odds say %s %.0f%%, Polymarket %s %.0fc (edge %.0fc after fee)" % (
+                team, fair * 100, side, px * 100, edge * 100)
+            if self.buy(bot, p, side, None, why, t, full_title(slug, p.get("title") or ""), market_url(slug),
+                        game_of(slug) if game_of else None):
+                bought += 1
 
     # ---- Revenge Bot --------------------------------------------------------- #
     def revenge_bets(self, matches, info, current, t, full_title, market_url, game_of):

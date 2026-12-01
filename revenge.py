@@ -17,9 +17,14 @@ from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger("polydesk")
 
-BASE = "https://site.api.espn.com/apis/site/v2/sports/%s/%s/scoreboard?dates=%s&limit=300"
-# (sport path, league, short name, "lost big" margin)
-LEAGUES = [("basketball", "nba", "NBA", 10), ("hockey", "nhl", "NHL", 2), ("football", "nfl", "NFL", 10)]
+BASE = "https://site.api.espn.com/apis/site/v2/sports/%s/%s/scoreboard?dates=%s&limit=400%s"
+# (sport path, league, short name, "lost big" margin, days of season to look back, extra query)
+LEAGUES = [("basketball", "nba", "NBA", 10, 60, ""),
+           ("hockey", "nhl", "NHL", 2, 70, ""),
+           ("football", "nfl", "NFL", 10, 100, ""),
+           ("basketball", "mens-college-basketball", "NCAAB", 10, 35, "&groups=50"),   # all Division I
+           ("football", "college-football", "NCAAF", 10, 100, "&groups=80")]           # all FBS
+COLLEGE = ("NCAAB", "NCAAF")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS espn_games (
@@ -29,6 +34,37 @@ CREATE TABLE IF NOT EXISTS espn_games (
 CREATE INDEX IF NOT EXISTS espn_pair ON espn_games(league, start);
 CREATE TABLE IF NOT EXISTS espn_days (league TEXT, day TEXT, fetched REAL, PRIMARY KEY (league, day));
 """
+EXTRA_COLS = ["home_ml REAL", "away_ml REAL", "odds_ts REAL", "home_loc TEXT", "away_loc TEXT"]
+
+
+def american_to_prob(x):
+    """-150 -> 0.60, +130 -> 0.435 (still includes the bookmaker's cut)."""
+    try:
+        v = str(x).strip().upper()
+        if v in ("EVEN", "EV", "PK"):
+            return 0.5
+        v = float(v.replace("+", ""))
+    except (TypeError, ValueError):
+        return None
+    if v == 0:
+        return None
+    return (-v) / (-v + 100.0) if v < 0 else 100.0 / (v + 100.0)
+
+
+def _moneylines(comp):
+    """Home/away moneyline from ESPN's odds block (two layouts seen in the wild)."""
+    for o in comp.get("odds") or []:
+        h = (o.get("homeTeamOdds") or {}).get("moneyLine")
+        a = (o.get("awayTeamOdds") or {}).get("moneyLine")
+        if h is None or a is None:
+            ml = o.get("moneyline") or {}
+            pick = lambda side: ((ml.get(side) or {}).get("current") or (ml.get(side) or {}).get("close")
+                                 or (ml.get(side) or {}).get("open") or {}).get("odds")
+            h, a = pick("home"), pick("away")
+        hp, ap = american_to_prob(h), american_to_prob(a)
+        if hp and ap:
+            return hp, ap
+    return None, None
 
 
 def _ts(s):
@@ -50,7 +86,11 @@ def parse_scoreboard(league, data):
                 continue
             st = (ev.get("status") or comp.get("status") or {}).get("type") or {}
             season_type = ((ev.get("season") or {}).get("type"))
+            hp, ap = (None, None) if st.get("completed") else _moneylines(comp)
             out.append({
+                "home_ml": hp, "away_ml": ap,
+                "home_loc": (home.get("team") or {}).get("location") or "",
+                "away_loc": (away.get("team") or {}).get("location") or "",
                 "id": "%s:%s" % (league, ev.get("id")),
                 "league": league,
                 "start": _ts(ev.get("date") or comp.get("date")),
@@ -71,6 +111,10 @@ class Rematches:
         self.cfg = cfg
         self.con = con
         self.con.executescript(SCHEMA)
+        have = {r[1] for r in self.con.execute("PRAGMA table_info(espn_games)")}
+        for col in EXTRA_COLS:
+            if col.split()[0] not in have:
+                self.con.execute("ALTER TABLE espn_games ADD COLUMN " + col)
         self.fetch = fetch or self._get
         self.error = ""
         self.calls = 0
@@ -80,11 +124,14 @@ class Rematches:
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read().decode("utf-8"))
 
-    def _save(self, games):
+    def _save(self, games, t):
         for g in games:
-            self.con.execute("INSERT OR REPLACE INTO espn_games VALUES (?,?,?,?,?,?,?,?,?)",
-                             (g["id"], g["league"], g["start"], g["season_type"], g["home"], g["away"],
-                              g["home_score"], g["away_score"], g["done"]))
+            self.con.execute(
+                "INSERT OR REPLACE INTO espn_games (id, league, start, season_type, home, away, home_score, "
+                "away_score, done, home_ml, away_ml, odds_ts, home_loc, away_loc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (g["id"], g["league"], g["start"], g["season_type"], g["home"], g["away"], g["home_score"],
+                 g["away_score"], g["done"], g.get("home_ml"), g.get("away_ml"),
+                 t if g.get("home_ml") else None, g.get("home_loc"), g.get("away_loc")))
 
     def step(self, t):
         """
@@ -93,28 +140,28 @@ class Rematches:
         """
         budget = self.cfg.get("revenge_calls_per_scan", 8)
         today = datetime.fromtimestamp(t, timezone.utc).date()
-        back = self.cfg.get("revenge_lookback_days", 120)
         todo = []
-        for sport, league, short, _m in LEAGUES:
-            if short not in self.cfg.get("revenge_leagues", ["NBA", "NHL", "NFL"]):
+        for sport, league, short, _m, back, extra in LEAGUES:
+            if short not in self.cfg.get("espn_leagues", ["NBA", "NHL", "NFL", "NCAAB", "NCAAF"]):
                 continue
+            back = min(back, self.cfg.get("revenge_lookback_days", back))
             for i in range(-1, 4):                         # yesterday .. 3 days ahead: refresh often
                 day = today + timedelta(days=i)
                 row = self.con.execute("SELECT fetched FROM espn_days WHERE league=? AND day=?",
                                        (short, day.isoformat())).fetchone()
                 if not row or t - row[0] > 1800:
-                    todo.append((0, sport, league, short, day))
+                    todo.append((0, sport, league, short, day, extra))
             for i in range(2, back + 1):                   # older days: only once
                 day = today - timedelta(days=i)
                 if not self.con.execute("SELECT 1 FROM espn_days WHERE league=? AND day=?",
                                         (short, day.isoformat())).fetchone():
-                    todo.append((1, sport, league, short, day))
+                    todo.append((1, sport, league, short, day, extra))
         todo.sort(key=lambda x: (x[0], -x[4].toordinal() if x[0] else x[4].toordinal()))
-        for _prio, sport, league, short, day in todo[:budget]:
+        for _prio, sport, league, short, day, extra in todo[:budget]:
             try:
-                data = self.fetch(BASE % (sport, league, day.strftime("%Y%m%d")))
+                data = self.fetch(BASE % (sport, league, day.strftime("%Y%m%d"), extra))
                 self.calls += 1
-                self._save(parse_scoreboard(short, data))
+                self._save(parse_scoreboard(short, data), t)
                 self.con.execute("INSERT OR REPLACE INTO espn_days VALUES (?,?,?)", (short, day.isoformat(), t))
                 self.error = ""
             except Exception as e:
@@ -135,7 +182,7 @@ class Rematches:
         Returns games in the Sportsbook Picker's format (so the same Polymarket matcher works),
         each with a 'revenge' dict.
         """
-        margins = {short: m for _s, _l, short, m in LEAGUES}
+        margins = {lg[2]: lg[3] for lg in LEAGUES}
         out = []
         rows = self.con.execute(
             "SELECT * FROM espn_games WHERE done=0 AND start > ? AND start < ? AND season_type IN (2,3)",
@@ -151,13 +198,37 @@ class Rematches:
             winner = last["home"] if diff > 0 else last["away"]
             out.append({"sport": g["league"], "home": g["home"], "away": g["away"], "start": g["start"],
                         "fair": {g["home"]: 0.5, g["away"]: 0.5}, "books": [], "fetched": t,
+                        "aliases": self._aliases(g),
                         "revenge": {"team": loser, "beat_by": winner, "margin": abs(diff),
                                     "score": "%d-%d" % (max(last["home_score"], last["away_score"]),
                                                         min(last["home_score"], last["away_score"])),
                                     "when": datetime.fromtimestamp(last["start"], timezone.utc).strftime("%b %-d")}})
         return out
 
+    def _aliases(self, g):
+        """College teams are often written by school ("Duke"), not nickname ("Blue Devils")."""
+        if g["league"] not in COLLEGE:
+            return {}
+        return {g["home"]: [g["home_loc"]] if g["home_loc"] else [], g["away"]: [g["away_loc"]] if g["away_loc"] else []}
+
+    def odds_games(self, t):
+        """Upcoming games with fresh sportsbook odds, as fair chances (bookmaker's cut removed)."""
+        out = []
+        for g in self.con.execute(
+                "SELECT * FROM espn_games WHERE done=0 AND start > ? AND start < ? AND home_ml IS NOT NULL "
+                "AND away_ml IS NOT NULL AND odds_ts > ?",
+                (t + 30 * 60, t + 3 * 86400, t - self.cfg.get("espn_odds_max_age_minutes", 75) * 60)).fetchall():
+            tot = g["home_ml"] + g["away_ml"]
+            if not (0.95 < tot < 1.25):
+                continue   # odds look broken
+            out.append({"sport": g["league"], "home": g["home"], "away": g["away"], "start": g["start"],
+                        "fair": {g["home"]: g["home_ml"] / tot, g["away"]: g["away_ml"] / tot},
+                        "books": ["espn"], "fetched": t, "aliases": self._aliases(g)})
+        return out
+
     def status(self, t):
         n_done = self.con.execute("SELECT COUNT(*) FROM espn_games WHERE done=1").fetchone()[0]
         n_days = self.con.execute("SELECT COUNT(*) FROM espn_days").fetchone()[0]
-        return {"games": n_done, "days": n_days, "error": self.error}
+        n_odds = self.con.execute("SELECT COUNT(*) FROM espn_games WHERE done=0 AND odds_ts > ?",
+                                  (t - 75 * 60,)).fetchone()[0]
+        return {"games": n_done, "days": n_days, "with_odds": n_odds, "error": self.error}

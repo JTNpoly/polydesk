@@ -178,6 +178,8 @@ def self_check(cfg, db_connect):
                 add("ok", "Revenge Bot", "%d past games loaded (%d days read), %d revenge rematches coming up, "
                     "%d Polymarket markets matched" % (rv.get("games", 0), rv.get("days", 0), rv.get("rematches", 0),
                                                        rv.get("matched", 0)))
+                add("ok", "ESPN Odds Picker", "%d upcoming games with fresh ESPN odds, %d Polymarket markets matched" % (
+                    rv.get("odds_games", 0), rv.get("odds_matched", 0)))
 
         # 7. Phone alerts
         add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",

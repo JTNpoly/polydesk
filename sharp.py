@@ -51,6 +51,16 @@ def nick(team):
     return words[-1] if words else ""
 
 
+def keys_for(game, team):
+    """Words that name this team in a title: its nickname, plus the school name for college teams."""
+    ks = [nick(team)]
+    for a in (game.get("aliases") or {}).get(team) or []:
+        a = (a or "").lower().strip()
+        if len(a) >= 3 and a not in ks:
+            ks.append(a)
+    return [k for k in ks if k]
+
+
 def has_word(text, word):
     return bool(word) and re.search(r"\b%s\b" % re.escape(word), text) is not None
 
@@ -174,7 +184,8 @@ class SharpOdds:
         by_nick = {}
         for g in games:
             for team in (g["home"], g["away"]):
-                by_nick.setdefault(nick(team), []).append((g, team))
+                for k in keys_for(g, team):
+                    by_nick.setdefault(k, []).append((g, team))
         found = []
         for slug, p in current.items():
             if (p.get("category") or "").lower() != "sports":
@@ -194,18 +205,18 @@ class SharpOdds:
             team, how = None, ""
             yes_side = (p.get("yes_side") or "").lower()
             if yes_side:
-                named = [tm for tm in (game["home"], game["away"]) if has_word(yes_side, nick(tm))]
+                named = [tm for tm in (game["home"], game["away"]) if any(has_word(yes_side, k) for k in keys_for(game, tm))]
                 if len(named) == 1:
                     team, how = named[0], "YES side from Polymarket"
             if not team and " - " in low:
                 subject = low.rsplit(" - ", 1)[-1]
-                named = [tm for tm in (game["home"], game["away"]) if has_word(subject, nick(tm))]
+                named = [tm for tm in (game["home"], game["away"]) if any(has_word(subject, k) for k in keys_for(game, tm))]
                 if len(named) == 1:
                     team, how = named[0], "name at the end"
             if not team:
                 m = re.match(r"\s*will (?:the )?(.+?) (?:beat|defeat|win (?:against|vs\.?|versus|over)) ", low)
                 if m:
-                    named = [tm for tm in (game["home"], game["away"]) if has_word(m.group(1), nick(tm))]
+                    named = [tm for tm in (game["home"], game["away"]) if any(has_word(m.group(1), k) for k in keys_for(game, tm))]
                     if len(named) == 1:
                         team, how = named[0], "will X beat Y"
             if not team:
