@@ -187,7 +187,12 @@ class SharpOdds:
                 continue
             # Which team is YES?
             team, how = None, ""
-            if " - " in low:
+            yes_side = (p.get("yes_side") or "").lower()
+            if yes_side:
+                named = [tm for tm in (game["home"], game["away"]) if has_word(yes_side, nick(tm))]
+                if len(named) == 1:
+                    team, how = named[0], "YES side from Polymarket"
+            if not team and " - " in low:
                 subject = low.rsplit(" - ", 1)[-1]
                 named = [tm for tm in (game["home"], game["away"]) if has_word(subject, nick(tm))]
                 if len(named) == 1:
@@ -200,7 +205,8 @@ class SharpOdds:
                         team, how = named[0], "will X beat Y"
             if not team:
                 if len(self.near) < 8:
-                    self.near.append("can't tell which team YES is: " + title[:120])
+                    self.near.append("can't tell which team YES is: %s [YES side: %s]" % (
+                        title[:100], p.get("yes_side") or "none"))
                 continue
             start = parse_ts(p.get("game_start"))
             end = parse_ts(p.get("end"))

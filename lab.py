@@ -392,6 +392,7 @@ def parse_market(m):
         "end": m.get("endDate"),
         "fee_coef": to_num(m.get("feeCoefficient")),
         "game_start": m.get("gameStartTime"),
+        "yes_side": who or None,   # the team/player YES stands for, even when it's already in the title
     }
 
 
