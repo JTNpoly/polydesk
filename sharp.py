@@ -117,7 +117,12 @@ class SharpOdds:
                               else "couldn't read the sportsbooks: %s" % e)
                 log.warning("Sportsbook Picker: %s", self.error)
                 continue
-            self.games = [g for g in self.games if g["sport"] != sport] + self._parse(sport, data or [], t)
+            old = {(g["home"], g["away"], round(g["start"])): g["fair"] for g in self.games if g["sport"] == sport}
+            new_games = self._parse(sport, data or [], t)
+            for g in new_games:
+                before = old.get((g["home"], g["away"], round(g["start"])))
+                g["moved"] = {k: g["fair"][k] - before[k] for k in g["fair"]} if before else {}
+            self.games = [g for g in self.games if g["sport"] != sport] + new_games
             log.info("Sportsbook Picker: %s, %d games, credits left %s", sport,
                      sum(1 for g in self.games if g["sport"] == sport), self.credits_left)
 
@@ -217,7 +222,7 @@ class SharpOdds:
             if not start and not (end and game["start"] - 3600 <= end <= game["start"] + 3 * 86400):
                 continue
             found.append((slug, team, game["fair"][team], "%s @ %s" % (game["away"], game["home"]),
-                          t - game["fetched"] <= fresh_s))
+                          t - game["fetched"] <= fresh_s, (game.get("moved") or {}).get(team, 0.0)))
         self.matches = found
         return found
 

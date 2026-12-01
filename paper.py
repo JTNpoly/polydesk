@@ -65,6 +65,17 @@ BOTS = {
                   "them all. One of them must win and pays $1. Holds until the result.",
     "Whale Follower": "Watches ~40 busy sports games. When a big burst of trading (500+ contracts between "
                       "scans) pushes the price 2c+ one way, follow the big money. Holds until the result.",
+    "Consistency Checker": "Any category. Finds 'ladders' of the same question at different numbers (more than "
+                           "220 vs more than 225 points, BTC above 90k vs above 95k). The higher number can never "
+                           "be MORE likely. When prices say it is, buy YES on the lower + NO on the higher: at "
+                           "least one always pays $1. Only if both cost under 97c together (real order book, "
+                           "after fees). Holds until the result.",
+    "Steam Chaser": "NFL and NBA: when the sharp sportsbooks MOVE a team's chance by 3+ points between checks "
+                    "(news, injuries) and Polymarket still sells that team cheaper than the new chance (1c+ "
+                    "after the fee), jump in before Polymarket catches up. Holds until the result.",
+    "Deadline Decay": "Not sports. 'Will X happen by [date]?' markets priced 3-15c, ending in 1-7 days: drama "
+                      "usually doesn't happen, so bet NO (85-97c). Skips crypto prices and coin flips. "
+                      "Holds until the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (500+ traded), not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
@@ -81,7 +92,15 @@ RULES_CHANGED = {
 }
 
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
-               "Whale Follower")   # these wait for the final result
+               "Whale Follower", "Consistency Checker", "Steam Chaser", "Deadline Decay")
+
+# "more than 221.5", "at least 3", "above 90,000": the number in a ladder question
+LADDER_RE = re.compile(r"\b(more than|at least|above|greater than|higher than)\s+\$?([0-9][0-9,]*(?:\.[0-9]+)?)", re.I)
+LADDER_FLIP = re.compile(r"\b(under|fewer|less than|below|lower than|not)\b", re.I)  # YES would mean the opposite
+DEADLINE_RE = re.compile(r"\b(by|before)\b", re.I)
+NOT_DEADLINE = re.compile(r"(\bbtc\b|bitcoin|\beth\b|ethereum|solana|\bsol\b|\bxrp\b|doge|crypto|price|"
+                          r"above|below|up or down|higher|lower|close at|\$|%|temperature|weather|"
+                          r"rain|snow|degrees|game|match|score|win the)", re.I)   # these wait for the final result
 
 
 # Markets that are really coin flips or live games in disguise (Favorites skips these)
@@ -458,6 +477,8 @@ class PaperDesk:
         if "Longshot Fader" in self.enabled:
             self._longshots(current, t, full_title, market_url, game_of)
         self.whale_watch(current, t, full_title, market_url, game_of)
+        self.consistency_check(current, t, full_title, market_url)
+        self.deadline_decay(current, t, full_title, market_url)
         if "Store Bot" in self.enabled:
             self._store_orders(current, t)
             self._store_new_offers(current, t, full_title, market_url, game_of)
@@ -494,7 +515,8 @@ class PaperDesk:
     def sharp_bets(self, matches, current, t, full_title, market_url, game_of):
         """matches: [(slug, team, fair chance, game, fresh)] from the sportsbooks."""
         seen = []
-        for slug, team, fair, game, fresh in matches:
+        for m in matches:
+            slug, team, fair, game, fresh = m[:5]
             p = current.get(slug)
             if not p:
                 continue
@@ -505,13 +527,30 @@ class PaperDesk:
             side, edge, px = ("YES", edge_yes, yes_px) if edge_yes >= edge_no else ("NO", edge_no, no_px)
             seen.append({"slug": slug, "team": team, "game": game, "fair": fair, "bid": p["bid"], "ask": p["ask"],
                          "side": side, "edge": edge, "p": p, "px": px})
+        # Steam Chaser: only teams whose sportsbook chance just jumped (moved toward them)
+        if "Steam Chaser" in self.enabled:
+            bot, bought = "Steam Chaser", 0
+            min_move = self.cfg.get("steam_min_move", 0.03)
+            for m, s in zip([m for m in matches if m[0] in current], seen):
+                moved = m[5] if len(m) > 5 else 0.0
+                buy_team = (s["side"] == "YES" and moved >= min_move) or (s["side"] == "NO" and moved <= -min_move)
+                if not m[4] or not buy_team or s["edge"] < self.cfg.get("steam_min_edge_cents", 1) / 100.0:
+                    continue
+                if not (0.10 <= s["px"] <= 0.90) or bought >= 3:
+                    continue
+                why = "sportsbooks moved %s %+.0f pts to %.0f%%, Polymarket %s still %.0fc" % (
+                    m[1], moved * 100, m[2] * 100, s["side"], s["px"] * 100)
+                if self.buy(bot, s["p"], s["side"], None, why, t, full_title(m[0], s["p"].get("title") or ""),
+                            market_url(m[0]), game_of(m[0]) if game_of else None):
+                    bought += 1
         for bot, edge_key, default in (("Sharp Picker", "sharp_min_edge_cents", 4),
                                        ("Sharp Picker Lite", "sharp_lite_min_edge_cents", 2)):
             if bot not in self.enabled:
                 continue
             min_edge = self.cfg.get(edge_key, default) / 100.0
             bought = 0
-            for (slug, team, fair, game, fresh), s in zip([m for m in matches if m[0] in current], seen):
+            for m, s in zip([m for m in matches if m[0] in current], seen):
+                slug, team, fair, game, fresh = m[:5]
                 if not fresh or s["edge"] < min_edge or not (0.10 <= s["px"] <= 0.90) or bought >= 3:
                     continue
                 if self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
@@ -545,6 +584,133 @@ class PaperDesk:
         if left > 1e-9:
             return None
         return cost, fees
+
+    def _cost_side(self, slug, qty, side, coef):
+        """Cost (with fees) to buy exactly qty contracts of YES or NO from real sellers, or None."""
+        book = self.book(slug)
+        if not book:
+            return None
+        levels = book["asks"] if side == "YES" else [(1.0 - px, q) for px, q in book["bids"]]
+        left, cost, fees = qty, 0.0, 0.0
+        for px, avail in sorted(levels):
+            if left <= 1e-9:
+                break
+            if not (0.005 <= px <= 0.995):
+                continue
+            n = min(left, avail)
+            cost += n * (px + fee(px, coef))
+            fees += n * fee(px, coef)
+            left -= n
+        if left > 1e-9:
+            return None
+        return cost, fees
+
+    def _open_pair(self, bot, legs, t, why, game=None):
+        """legs: [(p, side, qty, cost, fees, title, url)] bought together and held to the result."""
+        for p, side, qty, cost, fees_, title, url in legs:
+            self._add_cash(bot, -cost)
+            self.con.execute(
+                "INSERT INTO paper_positions(bot, slug, title, url, game, side, qty, entry_px, entry_fee, cost, "
+                "opened_ts, exit_after, why, mark_px) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (bot, p["slug"], title, url, game, side, qty, (cost - fees_) / qty, fees_, cost, t, None, why,
+                 p["bid"] if side == "YES" else 1.0 - p["ask"]))
+
+    # ---- Consistency Checker ------------------------------------------------ #
+    def consistency_check(self, current, t, full_title, market_url):
+        bot = "Consistency Checker"
+        if bot not in self.enabled:
+            return
+        cfg = self.cfg
+        ladders = {}
+        for slug, p in current.items():
+            title = full_title(slug, p.get("title") or "")
+            m = LADDER_RE.search(title)
+            if not m or len(LADDER_RE.findall(title)) != 1 or LADDER_FLIP.search(title):
+                continue  # one number only, and YES must mean "more"
+            try:
+                x = float(m.group(2).replace(",", ""))
+            except ValueError:
+                continue
+            key = (title[:m.start(2)] + "#" + title[m.end(2):]).lower().strip() + "|" + (p.get("end") or "")
+            ladders.setdefault(key, []).append((x, slug, p, title))
+        checked = bought = 0
+        for key, rungs in ladders.items():
+            if len(rungs) < 2:
+                continue
+            rungs.sort(key=lambda r: r[0])
+            for i in range(len(rungs)):
+                for j in range(i + 1, len(rungs)):
+                    lo, hi = rungs[i], rungs[j]
+                    if lo[0] == hi[0]:
+                        continue
+                    # YES on the lower line + NO on the higher line: at least one always wins
+                    if hi[2]["bid"] <= lo[2]["ask"]:
+                        continue  # prices agree with logic: nothing to do
+                    if checked >= cfg.get("consistency_books_per_scan", 12) or bought >= 2:
+                        return
+                    checked += 1
+                    self._skip("consistency: contradiction checked")
+                    if self.con.execute("SELECT 1 FROM paper_positions WHERE bot=? AND status='open' AND slug IN (?,?)",
+                                        (bot, lo[1], hi[1])).fetchone():
+                        continue
+                    budget = min(float(cfg.get("paper_stake", 25)), self.cash(bot))
+                    guess = lo[2]["ask"] + (1.0 - hi[2]["bid"])
+                    if budget <= 0 or guess <= 0:
+                        return
+                    qty = math.floor(budget / guess * 100) / 100.0
+                    if qty < 1:
+                        continue
+                    c_lo = lo[2].get("fee_coef") if lo[2].get("fee_coef") is not None else cfg.get("fee_coefficient", 0.07)
+                    c_hi = hi[2].get("fee_coef") if hi[2].get("fee_coef") is not None else cfg.get("fee_coefficient", 0.07)
+                    a = self._cost_side(lo[1], qty, "YES", c_lo)
+                    b = self._cost_side(hi[1], qty, "NO", c_hi)
+                    if a is None or b is None:
+                        self._skip("consistency: not enough for sale")
+                        continue
+                    total = a[0] + b[0]
+                    if total > qty * cfg.get("consistency_max_cost", 0.97) or total > self.cash(bot):
+                        self._skip("consistency: real cost too high")
+                        continue
+                    why = "logic gap: YES at %g + NO at %g cost %.0fc per $1 (one always pays)" % (
+                        lo[0], hi[0], 100 * total / qty)
+                    self._open_pair(bot, [(lo[2], "YES", qty, a[0], a[1], lo[3], market_url(lo[1])),
+                                          (hi[2], "NO", qty, b[0], b[1], hi[3], market_url(hi[1]))], t, why)
+                    log.info("PAPER Consistency Checker: %s | %s", lo[3][:60], why)
+                    bought += 1
+
+    # ---- Deadline Decay ------------------------------------------------------ #
+    def deadline_decay(self, current, t, full_title, market_url):
+        bot = "Deadline Decay"
+        if bot not in self.enabled:
+            return
+        cfg = self.cfg
+        picks = []
+        for slug, p in current.items():
+            if (p.get("category") or "").lower() == "sports" or not (0.03 <= p["bid"] <= 0.15):
+                continue
+            if p["ask"] - p["bid"] > 0.04:
+                continue
+            end = parse_ts(p.get("end"))
+            if not end or not (t + 86400 <= end <= t + 7 * 86400):
+                continue
+            title = full_title(slug, p.get("title") or "")
+            if not DEADLINE_RE.search(title) or NOT_DEADLINE.search(title) or COIN_FLIP_WORDS.search(title):
+                continue
+            if self.holds(bot, slug):
+                continue
+            picks.append((slug, p, title))
+        if not picks:
+            self._skip("deadline: none found right now")
+            return
+        random.shuffle(picks)
+        bought = 0
+        for slug, p, title in picks[:cfg.get("deadline_books_per_scan", 8)]:
+            if bought >= 3 or self.open_count(bot) >= cfg.get("paper_max_open_per_bot", 15):
+                break
+            self._skip("deadline: candidates checked")
+            if self.buy(bot, p, "NO", None, "'%s' priced %.0fc with days left: betting it doesn't happen" % (
+                    title[:60], p["bid"] * 100), t, title, market_url(slug), None):
+                bought += 1
 
     def bundle_check(self, event_name, legs, t, market_url):
         """legs: parsed markets for every outcome of one event (exactly one should win)."""
