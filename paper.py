@@ -189,6 +189,12 @@ class PaperDesk:
         self.enabled = set(cfg.get("paper_bots", list(BOTS)))
         self.book_fn = None   # set by the lab: slug -> order book
         self.skipped = {}     # why bots didn't buy, for the dashboard
+        try:   # keep the counts across restarts
+            row = con.execute("SELECT v FROM status WHERE k='paper_skipped'").fetchone()
+            if row and row[0]:
+                self.skipped = {k: int(v) for k, v in json.loads(row[0]).items()}
+        except Exception:
+            pass
         self._books = {}      # slug -> (time, book): don't ask for the same book twice in one scan
 
     def book(self, slug):
@@ -204,6 +210,11 @@ class PaperDesk:
         return b
 
     def _skip(self, why):
+        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 6 * 3600))   # Central-time day
+        if getattr(self, "_skip_day", None) != day:
+            if getattr(self, "_skip_day", None) is not None:
+                self.skipped = {}          # new day: start counting again
+            self._skip_day = day
         self.skipped[why] = self.skipped.get(why, 0) + 1
 
     def real_best(self, book, side, min_qty):
@@ -257,16 +268,16 @@ class PaperDesk:
 
         book = self.book(p["slug"])
         if book is None:
-            self.skipped["no order book"] = self.skipped.get("no order book", 0) + 1
+            self._skip("no order book")
             return False  # can't see what's really for sale: don't pretend
         levels = book["asks"] if side == "YES" else [(1.0 - px, q) for px, q in book["bids"]]
         levels = sorted(l for l in levels if 0.02 <= l[0] <= 0.98)
         if not levels:
-            self.skipped["nothing for sale"] = self.skipped.get("nothing for sale", 0) + 1
+            self._skip("nothing for sale")
             return False
         best = levels[0][0]
         if best > seen + 0.03:
-            self.skipped["price moved before buying"] = self.skipped.get("price moved before buying", 0) + 1
+            self._skip("price moved before buying")
             return False
         max_px = best + self.cfg.get("paper_max_slippage", 0.02)
         qty, cost, fees = 0, 0.0, 0.0
@@ -283,7 +294,7 @@ class PaperDesk:
         min_fill = self.cfg.get("paper_min_fill", 0.5) * budget
         if cost < min_fill:
             # Only crumbs for sale at this price (e.g. 0.01 of a contract): not a real chance
-            self.skipped["only crumbs for sale"] = self.skipped.get("only crumbs for sale", 0) + 1
+            self._skip("only crumbs for sale")
             return False
 
         # The REAL toll: what real buyers (not crumbs) would pay us back right now.
@@ -299,7 +310,7 @@ class PaperDesk:
             enough = qty  # real buyers must be able to take ALL of it back
             real_exit = next((px for px, q in exit_side if q >= enough), None)
             if book.get("traded", 0) < self.cfg.get("flip_min_traded", 2000):
-                self.skipped["flip: too quiet"] = self.skipped.get("flip: too quiet", 0) + 1
+                self._skip("flip: too quiet")
                 return False
         if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 500):
             self._skip("longshot: too quiet")
@@ -309,7 +320,7 @@ class PaperDesk:
             return False
         if hold_seconds and (real_exit is None or avg_in - real_exit > max_toll):
             # (Favorites holds to the end, so for it only the price paid matters)
-            self.skipped["real toll too big"] = self.skipped.get("real toll too big", 0) + 1
+            self._skip("real toll too big")
             return False
         avg = (cost - fees) / qty
         self._add_cash(bot, -cost)

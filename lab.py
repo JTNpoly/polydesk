@@ -468,6 +468,18 @@ class Lab:
             set_status(self.con, alerts_cleaned=1)
         self.con.commit()
         self.hist = {}        # slug -> deque of (ts, mid, volume)
+        # After a restart, start each market's price history from the last saved price,
+        # so price moves can be spotted right away instead of after a full window.
+        try:
+            since = now_ts() - self.cfg["move_window_minutes"] * 60
+            for r in self.con.execute("SELECT slug, bid, ask, volume, last_seen FROM markets "
+                                      "WHERE open=1 AND last_seen > ? AND bid IS NOT NULL AND ask IS NOT NULL",
+                                      (since,)):
+                self.hist[r["slug"]] = deque([(r["last_seen"], (r["bid"] + r["ask"]) / 2, r["volume"] or 0)])
+            if self.hist:
+                log.info("picked up saved prices for %d markets", len(self.hist))
+        except Exception as e:
+            log.info("no saved prices to pick up: %s", e)
         self.vol_deltas = {}  # slug -> deque of recent per-scan volume increases
         self.cooldown = {}    # (slug, kind) -> ts of last signal
         self.current = {}     # slug -> parsed market from the latest scan
