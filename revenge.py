@@ -19,11 +19,11 @@ log = logging.getLogger("polydesk")
 
 BASE = "https://site.api.espn.com/apis/site/v2/sports/%s/%s/scoreboard?dates=%s&limit=400%s"
 # (sport path, league, short name, "lost big" margin, days of season to look back, extra query)
-LEAGUES = [("basketball", "nba", "NBA", 10, 60, ""),
+LEAGUES = [("basketball", "nba", "NBA", 8, 60, ""),
            ("hockey", "nhl", "NHL", 2, 70, ""),
-           ("football", "nfl", "NFL", 10, 100, ""),
-           ("basketball", "mens-college-basketball", "NCAAB", 10, 35, "&groups=50"),   # all Division I
-           ("football", "college-football", "NCAAF", 10, 100, "&groups=80")]           # all FBS
+           ("football", "nfl", "NFL", 8, 100, ""),
+           ("basketball", "mens-college-basketball", "NCAAB", 8, 35, "&groups=50"),   # all Division I
+           ("football", "college-football", "NCAAF", 8, 100, "&groups=80")]           # all FBS
 COLLEGE = ("NCAAB", "NCAAF")
 
 SCHEMA = """
@@ -145,7 +145,7 @@ class Rematches:
             if short not in self.cfg.get("espn_leagues", ["NBA", "NHL", "NFL", "NCAAB", "NCAAF"]):
                 continue
             back = min(back, self.cfg.get("revenge_lookback_days", back))
-            for i in range(-1, 4):                         # yesterday .. 3 days ahead: refresh often
+            for i in range(-1, 6):                         # yesterday .. 5 days ahead: refresh often
                 day = today + timedelta(days=i)
                 row = self.con.execute("SELECT fetched FROM espn_days WHERE league=? AND day=?",
                                        (short, day.isoformat())).fetchone()
@@ -186,7 +186,7 @@ class Rematches:
         out = []
         rows = self.con.execute(
             "SELECT * FROM espn_games WHERE done=0 AND start > ? AND start < ? AND season_type IN (2,3)",
-            (t + self.cfg.get("revenge_min_hours_before", 2) * 3600, t + 3 * 86400)).fetchall()
+            (t + self.cfg.get("revenge_min_hours_before", 2) * 3600, t + self.cfg.get("espn_max_days", 5) * 86400)).fetchall()
         for g in rows:
             last = self.last_meeting(g["league"], g["home"], g["away"], g["start"] - 3600)
             if not last:
@@ -217,7 +217,8 @@ class Rematches:
         for g in self.con.execute(
                 "SELECT * FROM espn_games WHERE done=0 AND start > ? AND start < ? AND home_ml IS NOT NULL "
                 "AND away_ml IS NOT NULL AND odds_ts > ?",
-                (t + 30 * 60, t + 3 * 86400, t - self.cfg.get("espn_odds_max_age_minutes", 75) * 60)).fetchall():
+                (t + 30 * 60, t + self.cfg.get("espn_max_days", 5) * 86400,
+                 t - self.cfg.get("espn_odds_max_age_minutes", 75) * 60)).fetchall():
             tot = g["home_ml"] + g["away_ml"]
             if not (0.95 < tot < 1.25):
                 continue   # odds look broken

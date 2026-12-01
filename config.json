@@ -32,5 +32,7 @@
     "Dip Holder",
     "ESPN Odds Picker"
   ],
-  "paper_max_open_per_bot": 37
+  "paper_max_open_per_bot": 37,
+  "espn_min_edge_cents": 2,
+  "holder_max_days": 5
 }

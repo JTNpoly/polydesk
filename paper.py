@@ -46,7 +46,7 @@ BOTS = {
     "Snapback": "Same jump: bet it bounces back. Sells after 1 hour.",
     "Copycat": "Kalshi or main Polymarket prices it 5c+ differently (more than the toll), toll is 1c: "
                "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
-    "Favorites": "Priced 85-95c, toll is 1c, busy market (500+ traded), ends in 6 hours to 3 days; sports only "
+    "Favorites": "Priced 80-95c, toll is 1c, busy market (500+ traded), ends in 6 hours to 5 days; sports only "
                  "2+ hours before a known start time; no live games, crypto, table tennis "
                  "or esports: buy the likely winner. Holds until the result (waits up to 2 days for it).",
     "Favorites (old rules)": "Favorites before the Dec 1 fix, kept for the record: it bought unlabeled "
@@ -82,17 +82,17 @@ BOTS = {
     "Deadline Decay": "Not sports. 'Will X happen by [date]?' markets priced 3-15c, ending in 1-14 days: drama "
                       "usually doesn't happen, so bet NO (85-97c). Skips crypto prices and coin flips. "
                       "Holds until the result.",
-    "Revenge Bot": "NBA, NHL, NFL rematches this season: if a team LOST BIG last time (10+ points, or 2+ goals "
-                   "in the NHL), bet on it to win the rematch when it's priced 20-80c, the market is busy and the "
+    "Revenge Bot": "NBA, NHL, NFL and college rematches this season: if a team LOST BIG last time (8+ points, or "
+                   "2+ goals in the NHL), bet on it to win the rematch when it's priced 15-85c, the market is busy and the "
                    "game is 2+ hours away. Fans overrate the last result. Holds until the result.",
     "Rise Holder": "Same trigger as Rise Flipper (sports, not live, price ROSE 5c+), but never sells: holds until "
-                   "the result (fee paid once). Only markets that finish within 3 days; no season-long futures, "
+                   "the result (fee paid once). Only markets that finish within 5 days; no season-long futures, "
                    "coin flips or esports.",
     "Dip Holder": "Same trigger as Dip Flipper (sports, not live, price DROPPED 5c+, buys the cheaper side), but "
-                  "never sells: holds until the result (fee paid once). Only markets that finish within 3 days; "
+                  "never sells: holds until the result (fee paid once). Only markets that finish within 5 days; "
                   "no season-long futures, coin flips or esports.",
     "ESPN Odds Picker": "NBA, NHL, NFL and college games: takes ESPN's free sportsbook odds (DraftKings), removes the "
-                        "bookmaker's cut to get each team's fair chance, and buys when Polymarket sells a team 3c+ "
+                        "bookmaker's cut to get each team's fair chance, and buys when Polymarket sells a team 2c+ "
                         "cheaper (after the fee). Holds until the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (500+ traded), not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
@@ -553,7 +553,7 @@ class PaperDesk:
         # Favorites bot looks for likely winners ending soon
         if "Favorites" in self.enabled:
             bought = 0
-            soon = t + 3 * 86400
+            soon = t + self.cfg.get("favorites_max_days", 5) * 86400
             for slug, p in current.items():
                 if bought >= 3 or self.open_count("Favorites") >= self.cfg.get("paper_max_open_per_bot", 15):
                     break
@@ -570,7 +570,7 @@ class PaperDesk:
                     start = parse_ts(p.get("game_start"))
                     if not start or start < t + self.cfg.get("favorites_min_hours_before_start", 2) * 3600:
                         continue
-                if 0.85 <= p["ask"] <= 0.95 and (p["ask"] - p["bid"]) * 100 <= self.cfg.get("paper_max_toll_cents", 1) + 0.01:
+                if self.cfg.get("favorites_min_price", 0.80) <= p["ask"] <= 0.95 and (p["ask"] - p["bid"]) * 100 <= self.cfg.get("paper_max_toll_cents", 1) + 0.01:
                     if self.buy("Favorites", p, "YES", None, "priced %.0fc, ends soon" % (p["ask"] * 100), t,
                                 title, market_url(slug),
                                 game_of(slug) if game_of else None):
@@ -718,8 +718,8 @@ class PaperDesk:
                 continue
             side = "YES" if team == r["team"] else "NO"     # the market's YES team vs the revenge team
             px = p["ask"] if side == "YES" else 1.0 - p["bid"]
-            if not (0.20 <= px <= 0.80):
-                self._skip("revenge: price outside 20-80c")
+            if not (0.15 <= px <= 0.85):
+                self._skip("revenge: price outside 15-85c")
                 continue
             if bought >= 3 or self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 37):
                 break
