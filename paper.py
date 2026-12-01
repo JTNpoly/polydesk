@@ -73,7 +73,7 @@ BOTS = {
     "Steam Chaser": "NFL and NBA: when the sharp sportsbooks MOVE a team's chance by 3+ points between checks "
                     "(news, injuries) and Polymarket still sells that team cheaper than the new chance (1c+ "
                     "after the fee), jump in before Polymarket catches up. Holds until the result.",
-    "Deadline Decay": "Not sports. 'Will X happen by [date]?' markets priced 3-15c, ending in 1-7 days: drama "
+    "Deadline Decay": "Not sports. 'Will X happen by [date]?' markets priced 3-15c, ending in 1-14 days: drama "
                       "usually doesn't happen, so bet NO (85-97c). Skips crypto prices and coin flips. "
                       "Holds until the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (500+ traded), not live, gap between buyers and "
@@ -688,10 +688,8 @@ class PaperDesk:
         for slug, p in current.items():
             if (p.get("category") or "").lower() == "sports" or not (0.03 <= p["bid"] <= 0.15):
                 continue
-            if p["ask"] - p["bid"] > 0.04:
-                continue
             end = parse_ts(p.get("end"))
-            if not end or not (t + 86400 <= end <= t + 7 * 86400):
+            if not end or not (t + 86400 <= end <= t + cfg.get("deadline_max_days", 14) * 86400):
                 continue
             title = full_title(slug, p.get("title") or "")
             if not DEADLINE_RE.search(title) or NOT_DEADLINE.search(title) or COIN_FLIP_WORDS.search(title):
@@ -828,8 +826,8 @@ class PaperDesk:
         lo, hi = cfg.get("longshot_min_cents", 2) / 100.0, cfg.get("longshot_max_cents", 10) / 100.0
         picks = []
         for slug, p in current.items():
-            if not (lo <= p["bid"] <= hi) or p["ask"] - p["bid"] > 0.03:
-                continue  # the underdog's YES must be 2-10c, so NO costs 90-98c
+            if not (lo <= p["bid"] <= hi):
+                continue  # the underdog's YES must be 2-10c, so NO costs 90-98c (real book checked when buying)
             title = full_title(slug, p.get("title") or "")
             if self._pickable(p, t, title, 12, cfg.get("longshot_max_days", 7)) and not self.holds("Longshot Fader", slug):
                 picks.append((slug, p, title))
