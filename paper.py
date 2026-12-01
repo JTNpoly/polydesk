@@ -214,6 +214,32 @@ class PaperDesk:
             pass
         self._books = {}      # slug -> (time, book): don't ask for the same book twice in one scan
 
+    def _value_locked_groups(self):
+        """
+        Consistency Checker pairs and Bundle Bot bundles are bought together, and at least one leg
+        MUST pay $1 per contract. Selling each leg alone right now (in a quiet market) looks bad,
+        but the honest value of the group is never below what it's guaranteed to pay at the end.
+        """
+        groups = {}
+        for r in self.con.execute("SELECT id, bot, why, opened_ts, qty, mark_px FROM paper_positions "
+                                  "WHERE status='open' AND bot IN ('Consistency Checker', 'Bundle Bot')"):
+            groups.setdefault((r[1], r[2], round(r[3] or 0)), []).append(r)
+        for (bot, why, _ts), legs in groups.items():
+            n_total = 2 if bot == "Consistency Checker" else None
+            if bot == "Bundle Bot":
+                m = re.search(r"\((\d+) of (\d+)", why or "")
+                n_total = int(m.group(2)) if m else None
+            if not n_total or len(legs) < n_total:
+                continue   # a leg already finished: the rest is valued normally
+            qty = min(l[4] or 0 for l in legs)
+            worth = sum((l[4] or 0) * (l[5] or 0) for l in legs)
+            floor = qty * 1.0
+            if worth >= floor or worth <= 0:
+                continue
+            scale = floor / worth
+            for l in legs:
+                self.con.execute("UPDATE paper_positions SET mark_px=? WHERE id=?", (min(1.0, (l[5] or 0) * scale), l[0]))
+
     def _holder_cleanup(self, con):
         if con.execute("SELECT 1 FROM paper_wallet WHERE k='done:holder_cleanup'").fetchone():
             return
@@ -584,6 +610,8 @@ class PaperDesk:
         if "Store Bot" in self.enabled:
             self._store_orders(current, t)
             self._store_new_offers(current, t, full_title, market_url, game_of)
+
+        self._value_locked_groups()
 
         # Equity snapshot every 5 minutes, for the chart
         if t - self.last_equity >= 300:
