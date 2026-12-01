@@ -52,6 +52,8 @@ def learn_people(con, now):
     try:
         rows = con.execute("SELECT title, slug FROM markets WHERE open=1 AND title LIKE '% - %' AND ("
                            "title LIKE '%NBA%' OR title LIKE '%NFL%' OR title LIKE '%NHL%' OR title LIKE '%MLB%' "
+                           "OR title LIKE '%Pro Football%' OR title LIKE '%Pro Basketball%' OR title LIKE '%Pro Hockey%' "
+                           "OR title LIKE '%Pro Baseball%' OR title LIKE '%All-Defens%' "
                            "OR slug LIKE '%nba%' OR slug LIKE '%nfl%' OR slug LIKE '%nhl%' OR slug LIKE '%mlb%') "
                            "LIMIT 20000").fetchall()
     except Exception:
