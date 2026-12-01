@@ -71,8 +71,8 @@ DEFAULT_CONFIG = {
     "cross_refresh_minutes": 10,     # how often to re-read the other exchanges
     "match_min_score": 0.75,
     "paper_start_cash": 1500,        # pretend wallet starting balance
-    "paper_stake": 25,               # pretend dollars per trade
-    "paper_max_open_per_bot": 15,    # most trades one bot can have open at once
+    "paper_stake": 10,               # pretend dollars per trade (small bets = more bets per $375 wallet)
+    "paper_max_open_per_bot": 37,    # most trades one bot can have open at once ($375 / $10)
     "paper_max_per_game": 2,         # most open trades one bot can have on the same game/event
     "paper_max_toll_cents": 1,       # bots only bet when the buy/sell gap is this small
     "paper_skip_live": True,         # bots skip games that are being played right now

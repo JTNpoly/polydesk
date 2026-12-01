@@ -11,7 +11,7 @@
   "fee_coefficient": 0.07,
   "signal_cooldown_minutes": 60,
   "dashboard_port": 8080,
-  "paper_stake": 25,
+  "paper_stake": 10,
   "paper_live_hold_minutes": 10,
   "paper_bots": [
     "Dip Flipper",
@@ -27,5 +27,6 @@
     "Consistency Checker",
     "Steam Chaser",
     "Deadline Decay"
-  ]
+  ],
+  "paper_max_open_per_bot": 37
 }
