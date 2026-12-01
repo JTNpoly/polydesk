@@ -63,9 +63,9 @@ BOTS = {
     "Bundle Bot": "Events where exactly one outcome wins (prices add up to about $1), ending within 14 days: "
                   "if buying ONE OF EACH outcome costs under 97c (after fees, from the real order book), buy "
                   "them all. One of them must win and pays $1. Holds until the result.",
-    "Whale Follower": "Watches ~40 busy sports games. When a big burst of trading (2,000+ contracts between "
+    "Whale Follower": "Watches ~40 busy sports games. When a big burst of trading (500+ contracts between "
                       "scans) pushes the price 2c+ one way, follow the big money. Holds until the result.",
-    "Store Bot": "Acts like the store, not the shopper. Sports, busy market, not live, gap between buyers and "
+    "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (500+ traded), not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
                  "loss if the price drops 4c or after 2 hours. (Practice fills are a guess: rougher score.)",
@@ -624,7 +624,7 @@ class PaperDesk:
             random.shuffle(pool)
             for slug in pool[:size - len(self._whales)]:
                 self._whales[slug] = None
-        big = cfg.get("whale_min_contracts", 2000)
+        big = cfg.get("whale_min_contracts", 500)
         for slug in list(self._whales):
             p = current.get(slug)
             book = self.book(slug)
@@ -669,7 +669,10 @@ class PaperDesk:
                 picks.append((slug, p, title))
         random.shuffle(picks)
         bought = 0
+        if not picks:
+            self._skip("longshot: no underdogs at 2-10c right now")
         for slug, p, title in picks[:cfg.get("longshot_books_per_scan", 8)]:
+            self._skip("longshot: underdogs checked")
             if bought >= 3 or self.open_count("Longshot Fader") >= cfg.get("paper_max_open_per_bot", 15):
                 break
             if self.buy("Longshot Fader", p, "NO", None,
@@ -717,7 +720,7 @@ class PaperDesk:
             book = self.book(slug)
             if not book:
                 continue
-            if book.get("traded", 0) < cfg.get("store_min_traded", 2000):
+            if book.get("traded", 0) < cfg.get("store_min_traded", 500):
                 self._skip("store: too quiet")
                 continue
             bid = self.real_best(book, "bids", real_q)
