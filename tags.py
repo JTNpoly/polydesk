@@ -22,13 +22,14 @@ MLB = ("diamondbacks braves orioles sox cubs reds guardians rockies tigers astro
 TOPICS = [
     ("Table tennis", "#C6E05A", r"table.tennis|setka"),
     ("Tennis", "#C6E05A", r"\btennis\b|\batp\b|\bwta\b|\bsets?\b"),
-    ("Soccer", "#2EC4B6", r"soccer|\bfc\b|premier league|la liga|serie a|bundesliga|champions league|\bmls\b"),
+    ("Soccer", "#2EC4B6", r"soccer|\bfc\b|premier league|la liga|serie a|bundesliga|champions league|\bmls\b|"
+                          r"brasileir|ligue 1|eredivisie|liga mx|\bcopa\b|\buefa\b|\bfifa\b|world cup|\bcf\b|\bsc\b"),
     ("UFC", "#E15759", r"\bufc\b|\bmma\b|fight night"),
-    ("College", "#9B7BEA", r"\bncaa|college|\bcfb\b|\bcbb\b"),
+    ("College", "#9B7BEA", r"\bncaa|college|\bcfb\b|\bcbb\b|\(w\)"),
     ("Esports", "#9B7BEA", r"esports|league of legends|counter.strike|valorant|dota"),
     ("Weather", "#8AB4F8", r"temperature|weather|rain|snow|degrees"),
     ("Crypto", "#F2C14E", r"\bbtc\b|bitcoin|\beth\b|ethereum|solana|\bxrp\b|crypto|doge"),
-    ("Politics", "#E58FB8", r"president|senate|election|trump|congress|governor|\bfed\b|tariff"),
+    ("Politics", "#E58FB8", r"president|\bsenate\b|\belections?\b|trump|congress|governor|\bfed\b|tariff"),
 ]
 LEAGUE_COLORS = {"NFL": "#3FAE6A", "NBA": "#F08A24", "NHL": "#7FC8F8", "MLB": "#E15759"}
 SLUG_LEAGUES = {"nfl": "NFL", "nba": "NBA", "nhl": "NHL", "mlb": "MLB", "cfb": "College", "cbb": "College",
@@ -45,24 +46,32 @@ def tag_of(title, slug=""):
         return _cache[key]
     low = (title or "").lower()
     found = None
-    first = (slug or "").lower().split("-", 1)[0]
-    if first in SLUG_LEAGUES:
-        lab = SLUG_LEAGUES[first]
-        found = (lab, LEAGUE_COLORS.get(lab) or dict((t[0], t[1]) for t in TOPICS).get(lab, "#8A9BB0"))
+    slug_words = (slug or "").lower().split("-")
+    for w in slug_words[:3]:                     # e.g. "nba-...", "aec-nfl-..."
+        if w in SLUG_LEAGUES:
+            lab = SLUG_LEAGUES[w]
+            found = (lab, LEAGUE_COLORS.get(lab) or dict((t[0], t[1]) for t in TOPICS).get(lab, "#8A9BB0"))
+            break
     if not found:
         for lab, color, pat in TOPICS[:2]:          # table tennis before team names (player names only)
             if re.search(pat, low):
                 found = (lab, color)
                 break
     if not found:
-        if "football" in low:
-            found = ("NFL", LEAGUE_COLORS["NFL"]) if not re.search(TOPICS[4][2], low) else ("College", "#9B7BEA")
-        elif "hockey" in low:
-            found = ("NHL", LEAGUE_COLORS["NHL"])
-        elif "basketball" in low:
-            found = ("NBA", LEAGUE_COLORS["NBA"]) if not re.search(TOPICS[4][2], low) else ("College", "#9B7BEA")
+        for lg in ("NBA", "NFL", "NHL", "MLB"):     # league named outright: "NBA All-Star", "All-NBA Team"
+            if re.search(r"\b%s\b" % lg.lower(), low) or (lg == "NBA" and "all-defens" in low):
+                found = (lg, LEAGUE_COLORS[lg])
+                break
+    words = set(re.findall(r"[a-z0-9]+", low))
+    if not found and re.search(TOPICS[4][2], low):  # college / women's (W) games
+        found = ("College", "#9B7BEA")
     if not found:
-        words = set(re.findall(r"[a-z0-9]+", low))
+        # "basketball / football / hockey event": the pro league only if a pro team is named
+        for sport, lg, names in (("basketball", "NBA", NBA), ("football", "NFL", NFL), ("hockey", "NHL", NHL)):
+            if sport in low:
+                found = (lg, LEAGUE_COLORS[lg]) if words & set(names) else (sport.title(), "#8A9BB0")
+                break
+    if not found:
         scores = {lg: len(words & set(names)) for lg, names in (("NFL", NFL), ("NBA", NBA), ("NHL", NHL), ("MLB", MLB))}
         best = max(scores.values())
         leaders = [lg for lg, s in scores.items() if s == best]
