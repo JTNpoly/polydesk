@@ -75,7 +75,7 @@ def line_chart(points, now_pct):
         points = list(points) + [(time.time(), now_pct, "now (cash + open bets)")]
     if len(points) < 2:
         return "<p class='muted'>Not enough history yet: the chart fills in as bets finish.</p>"
-    W, H, L, R, T, B = 900, 260, 52, 16, 14, 30
+    W, H, L, R, T, B = 1100, 230, 52, 16, 14, 30
     xs = [p[0] for p in points]
     ys = [p[1] for p in points] + [0.0, now_pct]
     x0, x1 = min(xs), max(xs) if max(xs) > min(xs) else min(xs) + 1

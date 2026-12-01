@@ -1056,39 +1056,39 @@ CSS = """
   --amber:#FFB547;--win:#3DDC84;--loss:#FF6B6B;--link:#9CC8FF}
 *{box-sizing:border-box}
 body{font-family:Barlow,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:var(--night);color:var(--chalk);
-  font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
-header{position:sticky;top:0;z-index:5;padding:12px 28px;display:flex;gap:28px;align-items:center;flex-wrap:wrap;
+  font-size:14px;line-height:1.4;-webkit-font-smoothing:antialiased}
+header{position:sticky;top:0;z-index:5;padding:8px 24px;display:flex;gap:28px;align-items:center;flex-wrap:wrap;
   background:rgba(13,27,42,.94);backdrop-filter:blur(8px);border-bottom:2px solid var(--amber)}
-h1{font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:700;margin:0;letter-spacing:.5px}
-h2{font-family:'Barlow Condensed',sans-serif;font-size:22px;font-weight:600;margin:36px 0 6px;letter-spacing:.3px}
-main{padding:4px 28px 60px;max-width:1500px}
+h1{font-family:'Barlow Condensed',sans-serif;font-size:22px;font-weight:700;margin:0;letter-spacing:.5px}
+h2{font-family:'Barlow Condensed',sans-serif;font-size:19px;font-weight:600;margin:24px 0 4px;letter-spacing:.3px}
+main{padding:2px 24px 48px;max-width:1900px}
 .muted{color:var(--dug);font-size:13.5px}
 p.muted{max-width:80ch}
 nav{display:flex;gap:4px}
-nav a{color:var(--dug);text-decoration:none;font-size:15px;font-weight:600;padding:6px 12px;border-radius:6px}
+nav a{color:var(--dug);text-decoration:none;font-size:14px;font-weight:600;padding:4px 10px;border-radius:6px}
 nav a:hover{color:var(--chalk);background:var(--stand)}
 nav a.here{color:var(--night);background:var(--amber)}
 a{color:var(--link);text-decoration-thickness:1px;text-underline-offset:2px}
 a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
-table{border-collapse:collapse;width:100%;font-size:14px;margin-top:6px}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--dug);font-weight:600;font-size:13px;position:sticky;top:58px;background:var(--night);z-index:1}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-top:4px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dug);font-weight:600;font-size:12px;position:sticky;top:46px;background:var(--night);z-index:1}
 tbody tr:hover td,tr:hover td{background:rgba(27,48,73,.55)}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
-td.job{max-width:46ch}
+td.job{max-width:60ch}
 td.job,div.job{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;border-bottom:0}
 .pos{color:var(--win)}.neg{color:var(--loss)}
 .pill{padding:1px 8px;border-radius:999px;background:var(--stand2);color:var(--dug);font-size:12px;font-weight:600;
   vertical-align:2px}
 .err{background:#3a1d24;padding:10px 14px;border-radius:8px;margin-top:12px;border-left:3px solid var(--loss)}
 .note{background:var(--stand);padding:12px 16px;border-radius:8px;font-size:14px;line-height:1.55;margin-top:14px}
-.cards{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}
-.card{background:var(--stand);border-radius:10px;padding:12px 18px 14px;min-width:150px}
+.cards{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+.card{background:var(--stand);border-radius:9px;padding:9px 14px 10px;min-width:130px}
 .card .k{color:var(--dug);font-size:13px;font-weight:500}
-.card .v{font-family:'Barlow Condensed',sans-serif;font-size:30px;font-weight:600;margin-top:2px;
+.card .v{font-family:'Barlow Condensed',sans-serif;font-size:24px;font-weight:600;margin-top:2px;
   font-variant-numeric:tabular-nums;letter-spacing:.3px}
-.cards .card:first-child{background:var(--stand2);box-shadow:inset 4px 0 0 var(--amber);padding-left:22px;min-width:230px}
-.cards .card:first-child .v{font-size:40px;font-weight:700}
+.cards .card:first-child{background:var(--stand2);box-shadow:inset 4px 0 0 var(--amber);padding-left:18px;min-width:200px}
+.cards .card:first-child .v{font-size:32px;font-weight:700}
 button.sw{font:600 12px Barlow,system-ui;border-radius:999px;padding:3px 10px;cursor:pointer;
   border:1px solid var(--line);background:var(--stand);color:var(--dug)}
 button.sw.on{border-color:rgba(61,220,132,.5);color:var(--win)}
@@ -1112,14 +1112,14 @@ h1::before{content:'';width:16px;height:16px;border-radius:4px;background:var(--
 .wbar i{display:block;height:4px;border-radius:2px;background:var(--dug)}
 .today{display:flex;flex-wrap:wrap;gap:0;margin:14px 0 4px;border:1px solid var(--line);border-radius:10px;
   overflow:hidden;width:fit-content;max-width:100%}
-.today .seg{padding:9px 18px;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.today .seg{padding:6px 14px;border-right:1px solid var(--line);display:flex;flex-direction:column}
 .today .seg:last-child{border-right:0}
 .today .k{font-size:12px;color:var(--dug)}
-.today .v{font-family:'Barlow Condensed',sans-serif;font-size:21px;font-weight:600;white-space:nowrap}
+.today .v{font-family:'Barlow Condensed',sans-serif;font-size:18px;font-weight:600;white-space:nowrap}
 .today .v small{font-family:Barlow,sans-serif;font-size:13px;font-weight:600}
 .today .seg:first-child{background:var(--stand2)}
 .chk{list-style:none;padding:0;margin:14px 0;max-width:1000px}
-.chk li{display:grid;grid-template-columns:96px 210px 1fr;gap:12px;padding:10px 12px;border-bottom:1px solid var(--line);
+.chk li{display:grid;grid-template-columns:90px 200px 1fr;gap:10px;padding:7px 10px;border-bottom:1px solid var(--line);
   align-items:start}
 .chk li .name{font-weight:600}
 .chk li .sub{grid-column:3;color:var(--dug);font-size:13px;padding-left:0}
