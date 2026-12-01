@@ -16,6 +16,8 @@ Only the Python standard library is used, so nothing needs to be installed.
 """
 
 import base64
+import hashlib
+import hmac
 import html
 import json
 import logging
@@ -574,7 +576,23 @@ class Lab:
             time.sleep(max(30, self.cfg["cross_refresh_minutes"] * 60 - (now_ts() - start)))
 
     # ---- one scan ------------------------------------------------------- #
+    def apply_switches(self):
+        """On/off buttons on the dashboard win over config.json."""
+        try:
+            row = self.con.execute("SELECT v FROM status WHERE k='bot_switch'").fetchone()
+            sw = json.loads(row[0]) if row and row[0] else {}
+        except Exception:
+            sw = {}
+        enabled = set(self.cfg.get("paper_bots", list(paper.BOTS)))
+        for bot, on in sw.items():
+            if bot in paper.BOTS:
+                (enabled.add if on else enabled.discard)(bot)
+        if enabled != self.paper.enabled:
+            log.info("bots on: %s", ", ".join(sorted(enabled)))
+        self.paper.enabled = enabled
+
     def cycle(self):
+        self.apply_switches()
         t0 = now_ts()
 
         def progress(n):
@@ -990,7 +1008,41 @@ def scoreboard(con):
 # Dashboard
 # --------------------------------------------------------------------------- #
 
+# Swaps in fresh page content every 30 seconds without reloading (keeps scroll, no flash)
+LIVE_JS = """<script>
+(function(){
+  var last = Date.now(), badge = document.getElementById('live');
+  function tick(){ if (badge) { var s = Math.round((Date.now()-last)/1000);
+      badge.textContent = s < 5 ? 'updated just now' : 'updated ' + s + 's ago'; } }
+  async function refresh(){
+    if (document.hidden) return;
+    var a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'SELECT')) return;
+    if (document.querySelector('#pnlchart:hover')) return;
+    try {
+      var r = await fetch(location.href, {cache: 'no-store'});
+      if (!r.ok) return;
+      var doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      var m = doc.querySelector('main'), cur = document.querySelector('main');
+      if (!m || !cur) return;
+      cur.innerHTML = m.innerHTML;
+      var hs = doc.querySelector('header .status'), ch = document.querySelector('header .status');
+      if (hs && ch) ch.innerHTML = hs.innerHTML;
+      cur.querySelectorAll('script').forEach(function(old){
+        var n = document.createElement('script'); n.textContent = old.textContent; old.replaceWith(n); });
+      last = Date.now(); tick();
+    } catch (e) {}
+  }
+  setInterval(refresh, 30000); setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden) refresh(); });
+})();
+</script>"""
+
 CSS = """
+button.sw{font:12px system-ui;border-radius:5px;padding:2px 8px;cursor:pointer;border:1px solid #3a4150;
+  background:#1c212b;color:#cfd5df}
+button.sw.on{border-color:#1f6f35;color:#7ee29a}
+button.sw:hover{filter:brightness(1.3)}
 body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f1115;color:#e6e6e6}
 header{padding:16px 24px;border-bottom:1px solid #262a33;display:flex;gap:24px;align-items:baseline;flex-wrap:wrap}
 h1{font-size:20px;margin:0}h2{font-size:16px;margin:28px 0 8px}
@@ -1046,6 +1098,22 @@ def equity_svg(points, start):
             "<text x='%d' y='%d' fill='#8b93a3' font-size='11'>$%s</text></svg>") % (
         w, h, pad, w - pad, sy, sy, pad + 4, sy - 4, "{:,.0f}".format(start), color, line,
         pad, "{:,.0f}".format(hi), pad, h - 6, "{:,.0f}".format(lo))
+
+
+SWITCH_TOKEN = {"v": ""}   # set by make_handler: a secret only our own pages know
+
+
+def switch_button(bot, on, back):
+    """A small pause / turn-on button (a form, so it works without JavaScript)."""
+    if not SWITCH_TOKEN["v"]:
+        return ""
+    return ("<form method='post' action='/switch' style='display:inline;margin-left:8px'>"
+            "<input type='hidden' name='bot' value='%s'><input type='hidden' name='on' value='%d'>"
+            "<input type='hidden' name='t' value='%s'><input type='hidden' name='back' value='%s'>"
+            "<button class='sw %s' title='%s'>%s</button></form>" % (
+                esc(bot), 0 if on else 1, SWITCH_TOKEN["v"], esc(back), "off" if on else "on",
+                "Stop new bets (open bets still finish normally)" if on else "Start placing bets again",
+                "&#10074;&#10074; Pause" if on else "&#9654; Turn on"))
 
 
 def since_fix(con, bot, total_pnl):
@@ -1158,10 +1226,10 @@ def render_wallet(con):
     en = con.execute("SELECT v FROM status WHERE k='paper_enabled'").fetchone()
     enabled = set(json.loads(en[0])) if en and en[0] else set(paper.BOTS)
     for b_pnl, bot, job, b_start, value, n_open, n_closed, wins in sorted(ranked, reverse=True):
+        bot_label = "<a href='/bot?name=%s'>%s</a>" % (urllib.parse.quote(bot), esc(bot))
         if bot not in enabled:
-            bot_label = bot + " <span class='pill'>paused</span>"
-        else:
-            bot_label = bot
+            bot_label += " <span class='pill'>paused</span>"
+        bot_label += switch_button(bot, bot in enabled, "/")
         out.append("<tr><td><b>%s</b></td><td class='muted'>%s</td><td class='n'>$%s</td>"
                    "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td>" % (
                        bot_label, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
@@ -1344,10 +1412,11 @@ def render_dashboard(cfg):
             state = "<span class='neg'>not scanning</span>"
         out = ["<!doctype html><html><head><meta charset='utf-8'>",
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
-               "<meta http-equiv='refresh' content='60'><title>Poly Desk - Signal Lab</title>",
+               "<title>Poly Desk</title>",
                "<style>%s</style></head><body>" % CSS]
         out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
-        out.append("<span class='muted'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>" % (
+        out.append("<span class='muted status'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>"
+                   "<span class='muted' id='live' style='margin-left:auto'>live</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
         out.append("</header><main>")
         if st.get("scan_progress"):
@@ -1463,7 +1532,7 @@ def render_dashboard(cfg):
         out.append("</table>")
         out.append("<p class='muted'>Read-only research tool. It places no trades. Not financial advice. "
                    "API requests: %s, errors: %s.</p>" % (esc(st.get("api_requests", 0)), esc(st.get("api_errors", 0))))
-        out.append("</main></body></html>")
+        out.append("</main>" + LIVE_JS + "</body></html>")
         return "".join(out)
     finally:
         con.close()
@@ -1472,9 +1541,55 @@ def render_dashboard(cfg):
 def make_handler(cfg):
     want = base64.b64encode(("%s:%s" % (cfg["dashboard_user"], cfg["dashboard_password"])).encode()).decode()
 
+    if cfg["dashboard_password"]:
+        SWITCH_TOKEN["v"] = hashlib.sha256(("switch:" + cfg["dashboard_password"]).encode()).hexdigest()[:24]
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
+
+        def do_POST(self):
+            """Pause / turn on a bot. Needs the password AND the secret from our own page."""
+            if not cfg["dashboard_password"] or self.headers.get("Authorization", "") != "Basic " + want:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Poly Desk"')
+                self.end_headers()
+                return
+            if not self.path.startswith("/switch"):
+                self.send_response(404)
+                self.end_headers()
+                return
+            n = min(int(self.headers.get("Content-Length") or 0), 4096)
+            form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+            bot = (form.get("bot") or [""])[0]
+            on = (form.get("on") or ["0"])[0] == "1"
+            back = (form.get("back") or ["/"])[0]
+            if not back.startswith("/") or back.startswith("//"):
+                back = "/"
+            origin = self.headers.get("Origin") or ""
+            host = self.headers.get("Host") or ""
+            if (not hmac.compare_digest((form.get("t") or [""])[0], SWITCH_TOKEN["v"]) or bot not in paper.BOTS
+                    or (origin and origin.split("//", 1)[-1] != host)):
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b"Not allowed")
+                return
+            con = db_connect(cfg["db_path"])
+            try:
+                row = con.execute("SELECT v FROM status WHERE k='bot_switch'").fetchone()
+                sw = json.loads(row[0]) if row and row[0] else {}
+                sw[bot] = on
+                row = con.execute("SELECT v FROM status WHERE k='paper_enabled'").fetchone()
+                en = set(json.loads(row[0])) if row and row[0] else set(cfg.get("paper_bots", []))
+                (en.add if on else en.discard)(bot)
+                set_status(con, bot_switch=json.dumps(sw), paper_enabled=json.dumps(sorted(en)))
+                con.commit()
+            finally:
+                con.close()
+            log.info("dashboard: %s turned %s", bot, "ON" if on else "OFF")
+            self.send_response(303)
+            self.send_header("Location", back)
+            self.end_headers()
 
         def do_GET(self):
             if cfg["dashboard_password"]:
@@ -1502,11 +1617,24 @@ def make_handler(cfg):
                     log.exception("prices page error")
                     body = ("Prices page error: %s" % esc(e)).encode()
                 ctype = "text/html; charset=utf-8"
+            elif self.path.startswith("/bot"):
+                con = db_connect(cfg["db_path"])
+                try:
+                    import pnl
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    body = pnl.render_bot(con, CSS, (qs.get("name") or [""])[0], luck_meter, switch_button,
+                                          LIVE_JS).encode("utf-8")
+                except Exception as e:
+                    log.exception("bot page error")
+                    body = ("Bot page error (tell Claude): %s" % esc(e)).encode()
+                finally:
+                    con.close()
+                ctype = "text/html; charset=utf-8"
             elif self.path.startswith("/pnl"):
                 con = db_connect(cfg["db_path"])
                 try:
                     import pnl
-                    body = pnl.render_pnl(con, CSS, show_all="all=1" in self.path).encode("utf-8")
+                    body = pnl.render_pnl(con, CSS, show_all="all=1" in self.path, live_js=LIVE_JS).encode("utf-8")
                 except Exception as e:
                     log.exception("pnl page error")
                     body = ("P&L page error (tell Claude): %s" % esc(e)).encode()

@@ -71,6 +71,8 @@ def history_points(con, bots, start_total):
 
 def line_chart(points, now_pct):
     """One series: P&L % over time, zero line, crosshair tooltip."""
+    if points:
+        points = list(points) + [(time.time(), now_pct, "now (cash + open bets)")]
     if len(points) < 2:
         return "<p class='muted'>Not enough history yet: the chart fills in as bets finish.</p>"
     W, H, L, R, T, B = 900, 260, 52, 16, 14, 30
@@ -177,7 +179,12 @@ def bucket_table(title, note, rows):
     return "".join(out)
 
 
-def render_pnl(con, css, show_all=False):
+def bot_link(b):
+    import urllib.parse
+    return "<a href='/bot?name=%s'>%s</a>" % (urllib.parse.quote(b), esc(b))
+
+
+def render_pnl(con, css, show_all=False, live_js=""):
     t = time.time()
     running = running_bots(con)
     all_bots = [r[0] for r in con.execute("SELECT DISTINCT bot FROM paper_positions")] + list(running)
@@ -205,11 +212,12 @@ def render_pnl(con, css, show_all=False):
 
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
-           "<meta http-equiv='refresh' content='120'><title>Poly Desk - P&amp;L</title>",
+           "<title>Poly Desk - P&amp;L</title>",
            "<style>%s .chartbox{background:#161a22;border-radius:8px;padding:12px;margin:8px 0 18px} th.n{text-align:right}</style>"
            "</head><body>" % css,
            "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
-           "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav></header><main>"]
+           "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
+           "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"]
     out.append("<p class='muted'>Showing: <b>%s</b> &middot; <a href='/pnl%s'>%s</a></p>" % (
         "running bots only" if not show_all else "every bot ever, including paused",
         "" if show_all else "?all=1", "show only running bots" if show_all else "include paused bots"))
@@ -269,7 +277,7 @@ def render_pnl(con, css, show_all=False):
             "<td class='n'>%s</td><td class='n'>%s</td><td class='n %s'>%s</td><td class='n %s'>%s</td>"
             "<td class='n'>%s</td><td class='n %s'>%s</td><td class='n %s'>%s</td><td class='n'>%s</td>"
             "<td class='n'>%s</td><td class='n'>%s</td><td>%s</td></tr>" % (
-                esc(b), "" if b in running else " <span class='pill'>paused</span>", n,
+                bot_link(b), "" if b in running else " <span class='pill'>paused</span>", n,
                 "-" if winp is None else "%.0f%%" % winp,
                 "-" if need is None else "%.0f%%" % need,
                 "-" if not wins else "+$%.2f" % avg_w, "-" if n == len(wins) else "-$%.2f" % avg_l,
@@ -300,7 +308,7 @@ def render_pnl(con, css, show_all=False):
                 cells.append("<td class='n muted'></td>")
         if any("title=" in c for c in cells):
             out.append("<tr><td>%s</td>%s<td class='n %s'><b>%s</b></td></tr>" % (
-                esc(b), "".join(cells), cls(week), money(week)))
+                bot_link(b), "".join(cells), cls(week), money(week)))
     out.append("<tr><td><b>All</b></td>%s<td class='n %s'><b>%s</b></td></tr></table>" % (
         "".join("<td class='n %s'><b>%s</b></td>" % (cls(x), money(x) if x else "") for x in totals),
         cls(sum(totals)), money(sum(totals))))
@@ -329,6 +337,92 @@ def render_pnl(con, css, show_all=False):
                             sorted([(r[0][3:], r[1], r[2], r[3], r[4]) for r in grouped(hold)],
                                    key=lambda x: ["under", "15 m", "2 h", "over"].index(
                                        next(k for k in ["under", "15 m", "2 h", "over"] if x[0].startswith(k))))))
-    out.append("<p class='muted'>Updated %s Central &middot; refreshes every 2 minutes.</p></main></body></html>" %
-               datetime.now(CHI).strftime("%a %-I:%M %p"))
+    out.append("<p class='muted'>Updated %s Central &middot; updates itself every 30 seconds.</p></main>%s</body></html>" % (
+        datetime.now(CHI).strftime("%a %-I:%M %p"), live_js))
+    return "".join(out)
+
+
+def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
+    """One bot's own page: its score, chart, how bets ended, every bet."""
+    import urllib.parse
+    if name not in paper.BOTS:
+        return "<p>No bot called %s. <a href='/'>Back</a></p>" % esc(name)
+    t = time.time()
+    on = name in running_bots(con)
+    start = start_of(con, name)
+    r = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("cash:" + name,)).fetchone()
+    cash = float(r[0]) if r else 0.0
+    held, op = con.execute("SELECT COALESCE(SUM(qty*mark_px),0), COALESCE(SUM(qty*mark_px - cost),0) FROM "
+                           "paper_positions WHERE bot=? AND status='open'", (name,)).fetchone()
+    total = cash + held - start
+    pn = [x[0] for x in con.execute("SELECT pnl FROM paper_positions WHERE bot=? AND status='closed' AND pnl IS NOT "
+                                    "NULL ORDER BY closed_ts", (name,))]
+    wins = [x for x in pn if x > 0]
+    losses = [x for x in pn if x <= 0]
+    avg_w = sum(wins) / len(wins) if wins else 0
+    avg_l = -sum(losses) / len(losses) if losses else 0
+    need = 100.0 * avg_l / (avg_w + avg_l) if wins and losses else None
+    fees = con.execute("SELECT COALESCE(SUM(COALESCE(entry_fee,0)+COALESCE(exit_fee,0)),0) FROM paper_positions "
+                       "WHERE bot=?", (name,)).fetchone()[0]
+    luck = luck_meter(con, name).replace("</tr>", "").replace("<td", "<span").replace("</td>", "</span>")
+    back = "/bot?name=" + urllib.parse.quote(name)
+
+    out = ["<!doctype html><html><head><meta charset='utf-8'>",
+           "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+           "<title>%s - Poly Desk</title>" % esc(name),
+           "<style>%s .chartbox{background:#161a22;border-radius:8px;padding:12px;margin:8px 0 18px} "
+           "th.n{text-align:right}</style></head><body>" % css,
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
+           "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
+           "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"]
+    out.append("<h2 style='display:flex;align-items:center;gap:10px'>%s %s %s</h2>" % (
+        esc(name), "" if on else "<span class='pill'>paused</span>", switch_button(name, on, back)))
+    out.append("<p class='muted'>%s</p>" % esc(paper.BOTS.get(name, "")))
+    out.append("<div class='cards'>")
+    for k, v, c in (("Wallet now", "$%s" % "{:,.2f}".format(cash + held), ""),
+                    ("Profit / loss", "%s (%+.1f%%)" % (money(total), 100.0 * total / start if start else 0), cls(total)),
+                    ("Finished bets", "%d (%s won)" % (len(pn), ("%.0f%%" % (100.0 * len(wins) / len(pn))) if pn else "-"), ""),
+                    ("Needs to win", "-" if need is None else "%.0f%%" % need, ""),
+                    ("Open bets (if sold now)", money(op), cls(op)),
+                    ("Fees paid", ("-$%.2f" % fees) if fees >= 0.005 else "$0.00", "")):
+        out.append("<div class='card'><div class='k'>%s</div><div class='v %s'>%s</div></div>" % (k, c, v))
+    out.append("</div><p><b>Luck meter:</b> %s</p>" % luck)
+
+    out.append("<h2>Its P&amp;L % over time</h2>")
+    out.append(line_chart(history_points(con, [name], start), 100.0 * total / start if start else 0))
+
+    rows = con.execute("SELECT COALESCE(exit_why,'?'), COUNT(*), SUM(CASE WHEN pnl>0 THEN 1 ELSE 0 END), "
+                       "COALESCE(SUM(pnl),0), COALESCE(SUM(cost),0) FROM paper_positions WHERE bot=? AND "
+                       "status='closed' GROUP BY 1 ORDER BY 4", (name,)).fetchall()
+    out.append(bucket_table("How its bets ended", "Wins, losses, stop losses, time running out...", rows))
+
+    opn = con.execute("SELECT title, url, side, qty, entry_px, cost, mark_px, opened_ts, why FROM paper_positions "
+                      "WHERE bot=? AND status='open' ORDER BY opened_ts DESC", (name,)).fetchall()
+    out.append("<h2>Open bets (%d)</h2>" % len(opn))
+    if opn:
+        out.append("<table><tr><th>Bet</th><th>Side</th><th class='n'>Paid</th><th class='n'>Worth now</th>"
+                   "<th class='n'>If sold now</th><th>Opened</th><th>Why</th></tr>")
+        for title, url, side, qty, px, cost, mark, ots, why in opn:
+            val = (qty or 0) * (mark or 0) - (cost or 0)
+            out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0fc</td><td class='n'>%.0fc</td>"
+                       "<td class='n %s'>%s</td><td class='muted'>%s</td><td class='muted'>%s</td></tr>" % (
+                           ("<a href='%s' target='_blank'>%s</a>" % (esc(url), esc(title[:90]))) if url else esc(title[:90]),
+                           esc(side), (px or 0) * 100, (mark or 0) * 100, cls(val), money(val),
+                           datetime.fromtimestamp(ots, CHI).strftime("%a %-I:%M %p"), esc((why or "").split("|")[0][:80])))
+        out.append("</table>")
+    fin = con.execute("SELECT title, url, side, entry_px, exit_px, pnl, closed_ts, exit_why FROM paper_positions "
+                      "WHERE bot=? AND status='closed' ORDER BY closed_ts DESC LIMIT 200", (name,)).fetchall()
+    out.append("<h2>Finished bets (%d%s)</h2>" % (len(fin), ", newest 200" if len(fin) == 200 else ""))
+    if fin:
+        out.append("<table><tr><th>Bet</th><th>Side</th><th class='n'>Bought</th><th class='n'>Sold</th>"
+                   "<th class='n'>Profit</th><th>Finished</th><th>How it ended</th></tr>")
+        for title, url, side, px, xp, pl, cts, why in fin:
+            out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0fc</td><td class='n'>%s</td>"
+                       "<td class='n %s'>%s</td><td class='muted'>%s</td><td class='muted'>%s</td></tr>" % (
+                           ("<a href='%s' target='_blank'>%s</a>" % (esc(url), esc(title[:90]))) if url else esc(title[:90]),
+                           esc(side), (px or 0) * 100, "-" if xp is None else "%.0fc" % (xp * 100), cls(pl or 0),
+                           money(pl or 0), datetime.fromtimestamp(cts, CHI).strftime("%a %-I:%M %p") if cts else "-",
+                           esc(why or "")))
+        out.append("</table>")
+    out.append("</main>%s</body></html>" % live_js)
     return "".join(out)
