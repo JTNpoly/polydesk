@@ -226,6 +226,21 @@ class SharpOdds:
         self.matches = found
         return found
 
+    def save(self):
+        """Everything worth keeping across a restart (no key: that stays in its own file)."""
+        return json.dumps({"games": self.games, "last_fetch": self.last_fetch,
+                           "credits_left": self.credits_left, "credits_used": self.credits_used})
+
+    def load(self, text, t):
+        try:
+            d = json.loads(text)
+        except (TypeError, ValueError):
+            return
+        self.games = [g for g in d.get("games", []) if g.get("start", 0) > t - 6 * 3600]
+        self.last_fetch = d.get("last_fetch") or {}
+        self.credits_left = d.get("credits_left")
+        self.credits_used = d.get("credits_used")
+
     def status(self):
         return {"has_key": bool(self.key), "credits_left": self.credits_left, "error": self.error,
                 "games": len(self.games), "matched": len(self.matches),

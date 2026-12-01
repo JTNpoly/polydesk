@@ -42,6 +42,7 @@ try:
 except ImportError:  # sources.py missing: run without other exchanges
     sources = None
 import paper
+import tags
 import alerts
 import check
 HORIZONS = [5, 60, 1440]  # minutes after a signal at which we check the price
@@ -484,6 +485,9 @@ class Lab:
         try:
             import sharp
             self.sharp = sharp.SharpOdds(cfg, HERE)
+            row = self.con.execute("SELECT v FROM status WHERE k='sharp_state'").fetchone()
+            if row and row[0]:
+                self.sharp.load(row[0], now_ts())   # keep odds + 'what moved' across restarts
         except Exception as e:
             log.warning("Sportsbook Picker off: %s", e)
         self.sharp_seen = []
@@ -639,6 +643,7 @@ class Lab:
                 st = self.sharp.status()
                 st["seen"] = sorted(self.sharp_seen, key=lambda x: -x["edge"])[:20]
                 set_status(self.con, sharp=json.dumps(st))
+                set_status(self.con, sharp_state=self.sharp.save())
             except Exception as e:
                 log.warning("Sportsbook Picker problem: %s", e)
         set_status(self.con, paper_skipped=json.dumps(self.paper.skipped),
@@ -1113,7 +1118,7 @@ td.job,div.job{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:verti
   font-variant-numeric:tabular-nums;letter-spacing:.3px}
 .cards .card:first-child{background:var(--stand2);box-shadow:inset 4px 0 0 var(--amber);padding-left:18px;min-width:200px}
 .cards .card:first-child .v{font-size:32px;font-weight:700}
-button.sw{font:600 12px Barlow,system-ui;border-radius:999px;padding:3px 10px;cursor:pointer;
+button.sw{font:600 12px Barlow,system-ui;border-radius:999px;padding:3px 10px;cursor:pointer;white-space:nowrap;flex-shrink:0;
   border:1px solid var(--line);background:var(--stand);color:var(--dug)}
 button.sw.on{border-color:rgba(61,220,132,.5);color:var(--win)}
 button.sw:hover{color:var(--chalk);border-color:var(--dug)}
@@ -1122,6 +1127,41 @@ button{font:inherit}
 .chartbox{background:var(--stand) !important;border-radius:10px !important}
 #live{font-size:12.5px}
 tr.off td{opacity:.5}tr.off:hover td{opacity:.85}
+.stag{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--chalk);
+  background:#1B3049;border-radius:999px;padding:1px 8px 1px 6px;margin-right:8px;vertical-align:1px;white-space:nowrap}
+.stag::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--c)}
+.bgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;margin:10px 0}
+.bcard{background:var(--stand);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;
+  border:1px solid transparent}
+.bcard:hover{border-color:var(--line)}
+.bcard.off{opacity:.55}.bcard.off:hover{opacity:.9}
+.bhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bname{font-weight:600;color:var(--chalk);text-decoration:none;font-size:15px}
+.bname:hover{text-decoration:underline}
+.bhead form{margin-left:0 !important}
+.bpnl{font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:700;line-height:1.1}
+.bpnl small{font-family:Barlow,sans-serif;font-size:13px;font-weight:600;margin-left:4px}
+.bmeta{color:var(--dug);font-size:12.5px}
+.brow{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px;color:var(--dug)}
+.bwin{min-width:70px}.bwin .wbar{margin-top:3px}
+.since{font-size:12px;color:var(--dug)}
+.bjob{font-size:12px;color:var(--dug);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow:hidden;border-top:1px solid var(--line);padding-top:6px;margin-top:2px}
+details.paused{margin-top:6px}
+details.paused summary{cursor:pointer;color:var(--dug);font-weight:600;padding:6px 0}
+form.search{display:flex;gap:8px;margin:14px 0 8px;max-width:640px}
+form.search input{flex:1;padding:9px 12px;font-size:15px}
+form.search button{font:600 14px Barlow,sans-serif;background:#2F7BEA;color:#fff;border:0;border-radius:6px;
+  padding:0 18px;cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 4px}
+.chip{font-size:12.5px;font-weight:600;color:var(--dug);background:var(--stand);border-radius:999px;padding:3px 11px;
+  text-decoration:none}
+.chip:hover{color:var(--chalk)}
+.chip.here{color:var(--chalk);background:var(--stand2);box-shadow:inset 0 -2px 0 #4DA3FF}
+.chance{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.chance span{min-width:34px}
+.cbar{width:70px;height:5px;background:#1B3049;border-radius:3px}
+.cbar i{display:block;height:5px;border-radius:3px;background:#4DA3FF}
 h1{display:flex;align-items:center;gap:10px}
 h1::before{content:'PD';display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;
   border-radius:7px;background:linear-gradient(135deg,#4DA3FF,#1F5FD6);color:#fff;
@@ -1321,6 +1361,23 @@ def today_strip(con):
     return "<div class='today'>%s</div>" % "".join(parts)
 
 
+def luck_inner(con, bot):
+    """Just the badge (and note), for bot cards."""
+    td = luck_meter(con, bot)
+    return re.sub(r"^<td[^>]*>|</td></tr>$", "", td)
+
+
+def since_fix_text(con, bot):
+    since = paper.parse_ts(paper.RULES_CHANGED.get(bot))
+    if not since:
+        return ""
+    r = con.execute(
+        "SELECT COALESCE(SUM(CASE WHEN status='closed' THEN pnl ELSE qty*mark_px - cost END), 0), COUNT(*) "
+        "FROM paper_positions WHERE bot=? AND opened_ts >= ?", (bot, since)).fetchone()
+    return "<div class='since'>Since rules fix: <b class='%s'>%s$%.2f</b> (%d bets)</div>" % (
+        cls(r[0]), "+" if r[0] >= 0 else "-", abs(r[0]), r[1])
+
+
 def luck_meter(con, bot):
     """
     Is a bot's result real, or could plain luck explain it? Looks at every finished
@@ -1411,8 +1468,6 @@ def render_wallet(con):
     if sk:
         out.append("<p class='muted'>Bets the bots wanted but skipped (real-life check of the order book): %s</p>" % (
             " &middot; ".join("%s: %d" % (esc(k), v) for k, v in sorted(sk.items(), key=lambda x: -x[1]))))
-    out.append("<table><tr><th>Bot</th><th>Job card</th><th class='n'>Its wallet</th><th class='n'>Profit / loss</th>"
-               "<th class='n'>Open</th><th class='n'>Finished</th><th class='n'>Win %</th><th class='n'>Profit since fix</th><th>Luck meter</th></tr>")
     ranked = []
     for bot, job in paper.BOTS.items():
         b_start = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("start:" + bot,)).fetchone()
@@ -1428,18 +1483,38 @@ def render_wallet(con):
     en = con.execute("SELECT v FROM status WHERE k='paper_enabled'").fetchone()
     enabled = set(json.loads(en[0])) if en and en[0] else set(paper.BOTS)
     ranked.sort(key=lambda r: (r[1] in enabled, r[0]), reverse=True)   # running bots first, best on top
-    for b_pnl, bot, job, b_start, value, n_open, n_closed, wins in ranked:
-        bot_label = "<a href='/bot?name=%s'>%s</a>" % (urllib.parse.quote(bot), esc(bot))
-        if bot not in enabled:
-            bot_label += " <span class='pill'>paused</span>"
-        bot_label += switch_button(bot, bot in enabled, "/")
-        out.append(("<tr class='off'>" if bot not in enabled else "<tr>") +
-                   "<td><b>%s</b></td><td class='muted'><div class='job' title='%s'>%s</div></td><td class='n'>$%s</td>"
-                   "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td>" % (
-                       bot_label, esc(job), esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
-                       n_open, n_closed, win_bar(wins, n_closed))
-                   + since_fix(con, bot, b_pnl) + luck_meter(con, bot))
-    out.append("</table>")
+    try:
+        import pnl as pnl_page
+    except Exception:
+        pnl_page = None
+
+    def bot_card(b_pnl, bot, job, b_start, value, n_open, n_closed, wins):
+        cum, run = [], 0.0
+        for (x,) in con.execute("SELECT pnl FROM paper_positions WHERE bot=? AND status='closed' AND pnl IS NOT NULL "
+                                "ORDER BY closed_ts", (bot,)):
+            run += x
+            cum.append(run)
+        sp = pnl_page.spark(cum) if (pnl_page and len(cum) > 1) else "<span class='muted'>no finished bets yet</span>"
+        on = bot in enabled
+        return ("<div class='bcard%s'>"
+                "<div class='bhead'><a class='bname' href='/bot?name=%s'>%s</a>%s</div>"
+                "<div class='bpnl %s'>%s$%s <small>%+.1f%%</small></div>"
+                "<div class='bmeta'>wallet $%s &middot; %d open &middot; %d finished</div>"
+                "<div class='brow'><div class='bwin'>%s</div><div class='bspark'>%s</div></div>"
+                "<div class='bluck'>%s</div>%s"
+                "<div class='bjob' title='%s'>%s</div></div>") % (
+            "" if on else " off", urllib.parse.quote(bot), esc(bot), switch_button(bot, on, "/"),
+            cls(b_pnl), "+" if b_pnl >= 0 else "-", "{:,.2f}".format(abs(b_pnl)), 100 * b_pnl / b_start,
+            "{:,.2f}".format(value), n_open, n_closed,
+            ("win " + win_bar(wins, n_closed)) if n_closed else "<span class='muted'>win % -</span>", sp,
+            luck_inner(con, bot), since_fix_text(con, bot), esc(job), esc(job))
+
+    running = [r for r in ranked if r[1] in enabled]
+    paused = [r for r in ranked if r[1] not in enabled]
+    out.append("<div class='bgrid'>%s</div>" % "".join(bot_card(*r) for r in running))
+    if paused:
+        out.append("<details class='paused'><summary>Paused bots (%d)</summary><div class='bgrid'>%s</div></details>" % (
+            len(paused), "".join(bot_card(*r) for r in paused)))
     try:
         offers = con.execute("SELECT title, url, px, sell_px, placed_ts FROM paper_orders "
                              "ORDER BY placed_ts DESC LIMIT 10").fetchall()
@@ -1492,9 +1567,7 @@ def render_wallet(con):
             out.append("<h2>%s</h2><table><tr><th>Bot</th><th>Bet</th><th>Side</th><th class='n'>Contracts</th>"
                        "<th class='n'>Bought</th><th class='n'>Sold</th><th class='n'>Profit</th><th>How it ended</th></tr>" % heading)
             for p in big:
-                name = esc(p["title"])
-                if p["url"]:
-                    name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
+                name = tags.bet_cell(p["title"], p["url"], p["slug"], esc)
                 out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.2f</td><td class='n'>%.0f&cent;</td>"
                            "<td class='n'>%.0f&cent;</td><td class='n %s'>%+.2f</td><td>%s</td></tr>" % (
                                esc(p["bot"]), name, esc(p["side"]), p["qty"] or 0, p["entry_px"] * 100,
@@ -1511,9 +1584,7 @@ def render_wallet(con):
                    "<th>Opened</th></tr>")
         for p in rows:
             u = p["qty"] * (p["mark_px"] or 0) - p["cost"]
-            name = esc(p["title"])
-            if p["url"]:
-                name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
+            name = tags.bet_cell(p["title"], p["url"], p["slug"], esc)
             out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.2f</td><td class='n'>%.0f&cent;</td>"
                        "<td class='n'>%.0f&cent;</td><td class='n %s'>%+.2f</td><td>%s</td></tr>" % (
                            esc(p["bot"]), name, esc(p["side"]), p["qty"], p["entry_px"] * 100,
@@ -1528,9 +1599,7 @@ def render_wallet(con):
         out.append("<table><tr><th>Bot</th><th>Bet</th><th>Side</th><th class='n'>Bought</th><th class='n'>Sold</th>"
                    "<th class='n'>Profit</th><th>Why sold</th><th>Closed</th></tr>")
         for p in rows:
-            name = esc(p["title"])
-            if p["url"]:
-                name = "<a href='%s' target='_blank'>%s</a>" % (esc(p["url"]), name)
+            name = tags.bet_cell(p["title"], p["url"], p["slug"], esc)
             out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td>"
                        "<td class='n %s'>%+.2f</td><td>%s</td><td>%s</td></tr>" % (
                            esc(p["bot"]), name, esc(p["side"]), p["entry_px"] * 100, (p["exit_px"] or 0) * 100,
@@ -1565,33 +1634,37 @@ def render_prices(cfg, query):
         con.close()
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
-           "<meta http-equiv='refresh' content='60'><title>Poly Desk - Live prices</title>",
+           "<title>Poly Desk - Live prices</title>",
            "<style>%s</style></head><body>" % CSS,
-           "<header><h1>Poly Desk &middot; Live prices</h1><nav><a href='/'>Dashboard</a>"
-           "<a href='/pnl'>P&amp;L</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
-           "<span class='muted'>%s open markets &middot; prices from %s &middot; refreshes every minute</span></header><main>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
+           "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
+           "<span class='muted status'>%s open markets &middot; prices from %s</span>"
+           "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"
            % ("{:,}".format(total), esc(iso(float(st["last_cycle"])) if st.get("last_cycle") else "-"))]
-    out.append("<form method='get' style='margin:16px 0;display:flex;gap:8px;flex-wrap:wrap'>"
-               "<input name='q' value='%s' placeholder='Search, e.g. Lakers, Bitcoin, Fed' "
-               "style='padding:8px 10px;border-radius:6px;border:1px solid #333;background:#161a22;color:#eee;min-width:260px'>"
-               "<select name='cat' style='padding:8px;border-radius:6px;background:#161a22;color:#eee;border:1px solid #333'>"
-               "<option value=''>All categories</option>%s</select>"
-               "<button style='padding:8px 14px;border-radius:6px;border:0;background:#2f81f7;color:#fff'>Search</button></form>"
-               % (esc(q), "".join("<option %s>%s</option>" % ("selected" if c == cat else "", esc(c)) for c in cats)))
+    out.append("<form method='get' class='search'><input name='q' value='%s' placeholder='Search any market: Lakers, "
+               "Chiefs, Bitcoin, Fed...' autocomplete='off'>%s<button>Search</button></form>" % (
+                   esc(q), ("<input type='hidden' name='cat' value='%s'>" % esc(cat)) if cat else ""))
+
+    def chip(label, value):
+        href = "/prices?" + urllib.parse.urlencode(dict(([("q", q)] if q else []) + ([("cat", value)] if value else [])))
+        return "<a class='chip%s' href='%s'>%s</a>" % (" here" if value == cat else "", esc(href), esc(label))
+    out.append("<div class='chips'>%s%s</div>" % (chip("All", ""), "".join(chip(c.title(), c) for c in cats if c)))
     if not rows:
-        out.append("<p class='muted'>No markets found.</p>")
+        out.append("<p class='muted'>No open markets match that. Try one word, like a team or a coin.</p>")
     else:
-        out.append("<p class='muted'>Showing %d markets%s. YES price = what it costs to bet it happens "
-                   "(cents = %% chance).</p>" % (len(rows), " (closest races first)" if not q else ""))
-        out.append("<table><tr><th>Market</th><th>Category</th><th class='n'>Buy YES</th><th class='n'>Buy NO</th>"
-                   "<th class='n'>Chance</th></tr>")
+        out.append("<p class='muted'>%d markets%s. <b>Chance</b> = the YES price: 62&cent; means the market thinks "
+                   "it's about 62%% likely.</p>" % (len(rows), ", closest races first" if not q else ""))
+        out.append("<table class='prices'><tr><th>Market</th><th class='n'>Chance</th><th class='n'>Buy YES</th>"
+                   "<th class='n'>Buy NO</th></tr>")
         for m in rows:
             mid = (m["bid"] + m["ask"]) / 2 * 100
-            out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td>"
-                       "<td class='n'>%.0f%%</td></tr>" % (esc(m["title"]), esc(m["category"]),
-                                                          m["ask"] * 100, (1 - m["bid"]) * 100, mid))
+            out.append("<tr><td>%s</td><td class='n'><div class='chance'><span>%.0f%%</span>"
+                       "<div class='cbar'><i style='width:%.0f%%'></i></div></div></td>"
+                       "<td class='n'>%.0f&cent;</td><td class='n'>%.0f&cent;</td></tr>" % (
+                           tags.bet_cell(m["title"], "", m["slug"], esc, cut=140), mid, max(0, min(100, mid)),
+                           m["ask"] * 100, (1 - m["bid"]) * 100))
         out.append("</table>")
-    out.append("</main>" + NAV_JS + "</body></html>")
+    out.append("</main>" + LIVE_JS + "</body></html>")
     return "".join(out)
 
 

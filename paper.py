@@ -9,6 +9,7 @@ Each bot has a "job card": a simple rule saying when to buy and when to sell.
 """
 
 import logging
+import json
 import math
 import sqlite3
 import random
@@ -809,8 +810,17 @@ class PaperDesk:
             return
         cfg = self.cfg
         if not hasattr(self, "_whales"):
-            self._whales = {}      # slug -> (time, traded, mid)
+            self._whales = {}      # slug -> (time, traded, mid, busy)
             self._whale_rotated = 0.0
+            try:   # pick up where we left off before a restart
+                row = self.con.execute("SELECT v FROM status WHERE k='whale_state'").fetchone()
+                if row and row[0]:
+                    saved = json.loads(row[0])
+                    if t - saved.get("ts", 0) < 1800:   # only if it's recent enough to still mean something
+                        self._whales = {k: (tuple(v) if v else None) for k, v in saved.get("w", {}).items()}
+                        self._whale_rotated = saved.get("r", 0.0)
+            except Exception:
+                pass
         size = cfg.get("whale_watch_size", 40)
         # Drop markets that are gone, then every hour swap out the 10 quietest for new ones
         for slug in [s for s in self._whales if s not in current]:
@@ -851,6 +861,11 @@ class PaperDesk:
                         self.buy(bot, p, side, None, "%.0f contracts traded in one scan, price %+.0fc: following" % (
                             burst, move * 100), t, title, market_url(slug), game_of(slug) if game_of else None)
             self._whales[slug] = (t, traded, p["mid"], busy)
+        try:   # remember the watch list across restarts
+            self.con.execute("INSERT OR REPLACE INTO status(k, v) VALUES ('whale_state', ?)", (json.dumps(
+                {"ts": t, "r": self._whale_rotated, "w": {k: (list(v) if v else None) for k, v in self._whales.items()}}),))
+        except Exception:
+            pass
 
     # ---- Longshot Fader ---------------------------------------------------- #
     def _pickable(self, p, t, title, min_h, max_days):
