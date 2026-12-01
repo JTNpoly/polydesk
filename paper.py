@@ -60,7 +60,7 @@ BOTS = {
                     "Holds until the result.",
     "Sharp Picker Lite": "Same as Sharp Picker, but bets on smaller edges (2c+ after the fee): more bets, "
                          "so we learn faster whether the sportsbook idea works. Holds until the result.",
-    "Bundle Bot": "Events where exactly one outcome wins (prices add up to about $1), ending within 14 days: "
+    "Bundle Bot": "Events where exactly one outcome wins (prices add up to about $1), ending within 21 days: "
                   "if buying ONE OF EACH outcome costs under 97c (after fees, from the real order book), buy "
                   "them all. One of them must win and pays $1. Holds until the result.",
     "Whale Follower": "Watches ~40 busy sports games. When a big burst of trading (500+ contracts between "
@@ -721,7 +721,7 @@ class PaperDesk:
                             (bot, "bundle: " + event_name + " %")).fetchone():
             return False
         ends = [parse_ts(l.get("end")) for l in legs]
-        if not all(ends) or max(ends) > t + self.cfg.get("bundle_max_days", 14) * 86400:
+        if not all(ends) or max(ends) > t + self.cfg.get("bundle_max_days", 21) * 86400:
             self._skip("bundle: ends too far away")
             return False
         open_legs = self.con.execute("SELECT COUNT(*) FROM paper_positions WHERE bot=? AND status='open'",
