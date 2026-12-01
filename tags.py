@@ -22,11 +22,12 @@ MLB = ("diamondbacks braves orioles sox cubs reds guardians rockies tigers astro
 TOPICS = [
     ("Table tennis", "#C6E05A", r"table.tennis|setka"),
     ("Tennis", "#C6E05A", r"\btennis\b|\batp\b|\bwta\b|\bsets?\b"),
+    ("Esports", "#9B7BEA", r"esports|ebattles|league of legends|counter.strike|valorant|dota|\bfifa\b.*\(|"
+                           r"\w+ \(\w{3,}\) vs\.? \w+ \(\w{3,}\)"),
     ("Soccer", "#2EC4B6", r"soccer|\bfc\b|premier league|la liga|serie a|bundesliga|champions league|\bmls\b|"
                           r"brasileir|ligue 1|eredivisie|liga mx|\bcopa\b|\buefa\b|\bfifa\b|world cup|\bcf\b|\bsc\b"),
     ("UFC", "#E15759", r"\bufc\b|\bmma\b|fight night"),
     ("College", "#9B7BEA", r"\bncaa|college|\bcfb\b|\bcbb\b|\(w\)"),
-    ("Esports", "#9B7BEA", r"esports|league of legends|counter.strike|valorant|dota"),
     ("Weather", "#8AB4F8", r"temperature|weather|rain|snow|degrees"),
     ("Crypto", "#F2C14E", r"\bbtc\b|bitcoin|\beth\b|ethereum|solana|\bxrp\b|crypto|doge"),
     ("Politics", "#E58FB8", r"president|\bsenate\b|\belections?\b|trump|congress|governor|\bfed\b|tariff"),
@@ -84,7 +85,7 @@ def tag_of(title, slug=""):
             found = (lab, LEAGUE_COLORS.get(lab) or dict((t[0], t[1]) for t in TOPICS).get(lab, "#8A9BB0"))
             break
     if not found:
-        for lab, color, pat in TOPICS[:2]:          # table tennis before team names (player names only)
+        for lab, color, pat in TOPICS[:3]:          # table tennis, tennis, esports before team names
             if re.search(pat, low):
                 found = (lab, color)
                 break
@@ -94,7 +95,7 @@ def tag_of(title, slug=""):
                 found = (lg, LEAGUE_COLORS[lg])
                 break
     words = set(re.findall(r"[a-z0-9]+", low))
-    if not found and re.search(TOPICS[4][2], low):  # college / women's (W) games
+    if not found and re.search(dict((x[0], x[2]) for x in TOPICS)["College"], low):  # college / women's (W)
         found = ("College", "#9B7BEA")
     if not found:
         m = re.search(r"\bpro (basketball|football|hockey|baseball)\b", low)
@@ -119,7 +120,7 @@ def tag_of(title, slug=""):
         who = low.rsplit(" - ", 1)[-1].strip()      # "Kyrie Irving" or "... - Kyrie Irving"
         found = _people["names"].get(who)
     if not found:
-        for lab, color, pat in TOPICS[2:]:
+        for lab, color, pat in TOPICS[3:]:
             if re.search(pat, low):
                 found = (lab, color)
                 break

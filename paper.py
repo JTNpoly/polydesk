@@ -86,9 +86,11 @@ BOTS = {
                    "in the NHL), bet on it to win the rematch when it's priced 20-80c, the market is busy and the "
                    "game is 2+ hours away. Fans overrate the last result. Holds until the result.",
     "Rise Holder": "Same trigger as Rise Flipper (sports, not live, price ROSE 5c+), but never sells: holds until "
-                   "the result, so the fee is paid once instead of twice.",
+                   "the result (fee paid once). Only markets that finish within 3 days; no season-long futures, "
+                   "coin flips or esports.",
     "Dip Holder": "Same trigger as Dip Flipper (sports, not live, price DROPPED 5c+, buys the cheaper side), but "
-                  "never sells: holds until the result, so the fee is paid once instead of twice.",
+                  "never sells: holds until the result (fee paid once). Only markets that finish within 3 days; "
+                  "no season-long futures, coin flips or esports.",
     "ESPN Odds Picker": "NBA, NHL, NFL and college games: takes ESPN's free sportsbook odds (DraftKings), removes the "
                         "bookmaker's cut to get each team's fair chance, and buys when Polymarket sells a team 3c+ "
                         "cheaper (after the fee). Holds until the result.",
@@ -187,6 +189,22 @@ class PaperDesk:
             con.execute("INSERT INTO paper_wallet VALUES ('done:favorites_split', 1)")
             log.info("split Favorites: old bets kept under '%s', Favorites restarted at $%.0f", old_bot, each)
             added = True
+        if not con.execute("SELECT 1 FROM paper_wallet WHERE k='done:holder_cleanup'").fetchone():
+            bad = []
+            for r in con.execute("SELECT p.id, p.bot, p.cost, p.title, m.end_date FROM paper_positions p "
+                                 "LEFT JOIN markets m ON m.slug=p.slug WHERE p.status='open' "
+                                 "AND p.bot IN ('Rise Holder','Dip Holder')").fetchall():
+                end = parse_ts(r[4])
+                if (not end or end > time.time() + 3 * 86400) or COIN_FLIP_WORDS.search(r[3] or ""):
+                    bad.append(r)
+            for pid, bot, cost, _title, _end in bad:
+                con.execute("UPDATE paper_positions SET status='closed', closed_ts=?, exit_px=entry_px, exit_fee=0, "
+                            "pnl=0, exit_why='cancelled: bought by a bug (fixed Dec 1), money returned' "
+                            "WHERE id=?", (time.time(), pid))
+                con.execute("UPDATE paper_wallet SET v=v+? WHERE k=?", (cost, "cash:" + bot))
+            con.execute("INSERT INTO paper_wallet VALUES ('done:holder_cleanup', ?)", (len(bad),))
+            if bad:
+                log.info("cancelled %d Holder bets made by the futures/fake-price bug", len(bad))
         for bot in BOTS:
             if not con.execute("SELECT 1 FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone():
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
@@ -336,6 +354,11 @@ class PaperDesk:
         if bot == "Favorites" and book.get("traded", 0) < self.cfg.get("favorites_min_traded", 500):
             self._skip("favorites: too quiet")
             return False
+        if not hold_seconds and bot in HOLD_TO_END and (
+                real_exit is None or avg_in - real_exit > self.cfg.get("hold_max_gap_cents", 8) / 100.0):
+            # Real buyers pay far less than this "price": it's made of a few tiny orders, not a real market
+            self._skip("fake price (real buyers pay much less)")
+            return False
         if hold_seconds and (real_exit is None or avg_in - real_exit > max_toll):
             # (Favorites holds to the end, so for it only the price paid matters)
             self._skip("real toll too big")
@@ -432,11 +455,14 @@ class PaperDesk:
                      t, title, url, game)
             self.buy("Rise Flipper", p, follow, hold, "moved %+.0fc, betting it keeps going" % move_c,
                      t, title, url, game)
-            # Same trigger, but hold to the result: one fee instead of two
-            self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
-                     t, title, url, game)
-            self.buy("Rise Holder", p, follow, None, "moved %+.0fc, betting the move was right" % move_c,
-                     t, title, url, game)
+            # Same trigger, but hold to the result: one fee instead of two.
+            # Only bets that finish within 3 days (no season-long futures), no coin flips / esports.
+            if (end and end <= t + self.cfg.get("holder_max_days", 3) * 86400
+                    and not COIN_FLIP_WORDS.search(title or "")):
+                self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
+                         t, title, url, game)
+                self.buy("Rise Holder", p, follow, None, "moved %+.0fc, betting the move was right" % move_c,
+                         t, title, url, game)
         if kind == "line move" and not tag.startswith("jumped to 50c"):
             if abs(move_c) < max(10.0, 3 * toll):
                 return  # the move must be big enough to pay the toll several times over
