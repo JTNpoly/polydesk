@@ -1013,8 +1013,10 @@ def scoreboard(con):
 NAV_JS = """<script>
 (function(){ var l = document.createElement('link'); l.rel = 'icon';
   l.href = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>" +
-    "<rect width='64' height='64' rx='14' fill='#0D1B2A'/><rect x='10' y='10' width='44' height='44' rx='9' fill='#FFB547'/>" +
-    "<text x='32' y='43' font-family='Arial Black,Arial' font-weight='900' font-size='26' text-anchor='middle' fill='#0D1B2A'>PD</text></svg>");
+    "<defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='#4DA3FF'/>" +
+    "<stop offset='1' stop-color='#1F5FD6'/></linearGradient></defs>" +
+    "<rect width='64' height='64' rx='15' fill='url(#g)'/>" +
+    "<text x='32' y='42' font-family='Arial,Helvetica' font-weight='700' font-size='26' text-anchor='middle' fill='#FFFFFF'>PD</text></svg>");
   document.head.appendChild(l); })();
 document.querySelectorAll('nav a').forEach(function(a){
   var h = a.getAttribute('href'), p = location.pathname;
@@ -1058,7 +1060,7 @@ CSS = """
 body{font-family:Barlow,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:var(--night);color:var(--chalk);
   font-size:14px;line-height:1.4;-webkit-font-smoothing:antialiased}
 header{position:sticky;top:0;z-index:5;padding:8px 24px;display:flex;gap:28px;align-items:center;flex-wrap:wrap;
-  background:rgba(13,27,42,.94);backdrop-filter:blur(8px);border-bottom:2px solid var(--amber)}
+  background:rgba(13,27,42,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 h1{font-family:'Barlow Condensed',sans-serif;font-size:22px;font-weight:700;margin:0;letter-spacing:.5px}
 h2{font-family:'Barlow Condensed',sans-serif;font-size:19px;font-weight:600;margin:24px 0 4px;letter-spacing:.3px}
 main{padding:2px 24px 48px;max-width:1900px}
@@ -1067,7 +1069,7 @@ p.muted{max-width:80ch}
 nav{display:flex;gap:4px}
 nav a{color:var(--dug);text-decoration:none;font-size:14px;font-weight:600;padding:4px 10px;border-radius:6px}
 nav a:hover{color:var(--chalk);background:var(--stand)}
-nav a.here{color:var(--night);background:var(--amber)}
+nav a.here{color:var(--chalk);background:var(--stand2);box-shadow:inset 0 -2px 0 #4DA3FF}
 a{color:var(--link);text-decoration-thickness:1px;text-underline-offset:2px}
 a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 table{border-collapse:collapse;width:100%;font-size:13px;margin-top:4px}
@@ -1099,8 +1101,9 @@ button{font:inherit}
 #live{font-size:12.5px}
 tr.off td{opacity:.5}tr.off:hover td{opacity:.85}
 h1{display:flex;align-items:center;gap:10px}
-h1::before{content:'';width:16px;height:16px;border-radius:4px;background:var(--amber);
-  box-shadow:0 0 12px rgba(255,181,71,.55)}
+h1::before{content:'PD';display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;
+  border-radius:7px;background:linear-gradient(135deg,#4DA3FF,#1F5FD6);color:#fff;
+  font:700 12px Barlow,Arial,sans-serif;letter-spacing:.3px}
 .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap}
 .badge.wait{background:#1B3049;color:var(--dug)}
 .badge.good{background:rgba(61,220,132,.16);color:var(--win)}
