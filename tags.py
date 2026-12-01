@@ -37,6 +37,35 @@ SLUG_LEAGUES = {"nfl": "NFL", "nba": "NBA", "nhl": "NHL", "mlb": "MLB", "cfb": "
                 "atp": "Tennis", "wta": "Tennis"}
 
 _cache = {}
+_people = {"names": {}, "ts": 0.0}   # "kyrie irving" -> ("NBA", color), learned from other markets
+
+
+def learn_people(con, now):
+    """
+    Learn which league a player belongs to from markets that name both, like
+    "NBA All-Star Selections - Kyrie Irving". Then a market titled just "Kyrie Irving"
+    can be tagged NBA too. Remembered for 10 minutes so pages stay fast.
+    """
+    if now - _people["ts"] < 600 and _people["names"]:
+        return
+    names = {}
+    try:
+        rows = con.execute("SELECT title, slug FROM markets WHERE open=1 AND title LIKE '% - %' AND ("
+                           "title LIKE '%NBA%' OR title LIKE '%NFL%' OR title LIKE '%NHL%' OR title LIKE '%MLB%' "
+                           "OR slug LIKE '%nba%' OR slug LIKE '%nfl%' OR slug LIKE '%nhl%' OR slug LIKE '%mlb%') "
+                           "LIMIT 20000").fetchall()
+    except Exception:
+        return
+    for title, slug in rows:
+        t = tag_of(title, slug)
+        if not t or t[0] not in LEAGUE_COLORS:
+            continue
+        who = title.rsplit(" - ", 1)[-1].strip().lower()
+        if 3 <= len(who) <= 40 and " " in who and not re.search(r"\d|over|under|yes|no$", who):
+            names.setdefault(who, set()).add(t)
+    _people["names"] = {k: next(iter(v)) for k, v in names.items() if len(v) == 1}   # skip names used in 2 sports
+    _people["ts"] = now
+    _cache.clear()
 
 
 def tag_of(title, slug=""):
@@ -66,6 +95,13 @@ def tag_of(title, slug=""):
     if not found and re.search(TOPICS[4][2], low):  # college / women's (W) games
         found = ("College", "#9B7BEA")
     if not found:
+        m = re.search(r"\bpro (basketball|football|hockey|baseball)\b", low)
+        if m:
+            lg = {"basketball": "NBA", "football": "NFL", "hockey": "NHL", "baseball": "MLB"}[m.group(1)]
+            found = (lg, LEAGUE_COLORS[lg])
+    if not found and _people["names"]:
+        found = _people["names"].get(low.rsplit(" - ", 1)[-1].strip())   # a known player
+    if not found:
         # "basketball / football / hockey event": the pro league only if a pro team is named
         for sport, lg, names in (("basketball", "NBA", NBA), ("football", "NFL", NFL), ("hockey", "NHL", NHL)):
             if sport in low:
@@ -77,6 +113,9 @@ def tag_of(title, slug=""):
         leaders = [lg for lg, s in scores.items() if s == best]
         if best and len(leaders) == 1:
             found = (leaders[0], LEAGUE_COLORS[leaders[0]])
+    if not found and _people["names"]:
+        who = low.rsplit(" - ", 1)[-1].strip()      # "Kyrie Irving" or "... - Kyrie Irving"
+        found = _people["names"].get(who)
     if not found:
         for lab, color, pat in TOPICS[2:]:
             if re.search(pat, low):

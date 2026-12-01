@@ -1495,6 +1495,7 @@ def render_wallet(con):
     en = con.execute("SELECT v FROM status WHERE k='paper_enabled'").fetchone()
     enabled = set(json.loads(en[0])) if en and en[0] else set(paper.BOTS)
     ranked.sort(key=lambda r: (r[1] in enabled, r[0]), reverse=True)   # running bots first, best on top
+    tags.learn_people(con, now_ts())
     try:
         import pnl as pnl_page
     except Exception:
@@ -1641,6 +1642,7 @@ def render_prices(cfg, query):
         sql += " ORDER BY ABS((bid+ask)/2 - 0.5) ASC LIMIT 200"
         rows = con.execute(sql, args).fetchall()
         total = con.execute("SELECT COUNT(*) FROM markets WHERE open=1").fetchone()[0]
+        tags.learn_people(con, now_ts())
         st = {r["k"]: r["v"] for r in con.execute("SELECT k, v FROM status")}
     finally:
         con.close()

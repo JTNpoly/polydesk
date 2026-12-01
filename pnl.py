@@ -363,6 +363,7 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
     import urllib.parse
     if name not in paper.BOTS:
         return "<p>No bot called %s. <a href='/'>Back</a></p>" % esc(name)
+    tags.learn_people(con, time.time())
     t = time.time()
     on = name in running_bots(con)
     start = start_of(con, name)
