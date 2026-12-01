@@ -15,8 +15,8 @@ import paper
 
 CHI = timezone(timedelta(hours=-6))   # Jack's time (CST)
 
-SERIES = "#338ced"     # categorical slot 1, dark mode
-POS, NEG = "#0aac23", "#eb6263"
+SERIES = "#FFB547"   # scoreboard amber: the one line that matters     # categorical slot 1, dark mode
+POS, NEG = "#3DDC84", "#FF6B6B"
 
 
 def esc(s):
@@ -99,15 +99,15 @@ def line_chart(points, now_pct):
         v += step
     grid = "".join(
         "<line x1='%d' x2='%d' y1='%.1f' y2='%.1f' stroke='%s' stroke-width='1'/>"
-        "<text x='%d' y='%.1f' fill='#9c9c9c' font-size='11' text-anchor='end'>%+d%%</text>" % (
-            L, W - R, Y(t), Y(t), "#555" if t == 0 else "#2a2f3a", L - 6, Y(t) + 4, t) for t in ticks)
+        "<text x='%d' y='%.1f' fill='#8A9BB0' font-size='12' text-anchor='end'>%+d%%</text>" % (
+            L, W - R, Y(t), Y(t), "#5a7190" if t == 0 else "#223853", L - 6, Y(t) + 4, t) for t in ticks)
     days = []
     d = datetime.fromtimestamp(x0, CHI).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     while d.timestamp() < x1:
         days.append(d)
         d += timedelta(days=1)
-    xlab = "".join("<line x1='%.1f' x2='%.1f' y1='%d' y2='%d' stroke='#2a2f3a'/>"
-                   "<text x='%.1f' y='%d' fill='#9c9c9c' font-size='11' text-anchor='middle'>%s</text>" % (
+    xlab = "".join("<line x1='%.1f' x2='%.1f' y1='%d' y2='%d' stroke='#223853'/>"
+                   "<text x='%.1f' y='%d' fill='#8A9BB0' font-size='12' text-anchor='middle'>%s</text>" % (
                        X(d.timestamp()), X(d.timestamp()), T, H - B, X(d.timestamp()), H - 10,
                        d.strftime("%a %b %-d")) for d in days)
     data = json.dumps([[round(X(ts), 1), round(Y(v), 1), round(v, 2),
@@ -118,13 +118,13 @@ def line_chart(points, now_pct):
 <svg id='pnlchart' viewBox='0 0 %d %d' width='100%%' role='img' aria-label='P&amp;L percent over time'>
 %s%s
 <path d='%s' fill='none' stroke='%s' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'/>
-<circle cx='%.1f' cy='%.1f' r='4' fill='%s' stroke='#0f1115' stroke-width='2'/>
-<text x='%.1f' y='%.1f' fill='#efefef' font-size='12' text-anchor='end'>now %+.1f%%</text>
+<circle cx='%.1f' cy='%.1f' r='4' fill='%s' stroke='#14263A' stroke-width='2'/>
+<text x='%.1f' y='%.1f' fill='#E9EEF3' font-size='13' font-weight='600' text-anchor='end' stroke='#14263A' stroke-width='5' paint-order='stroke'>now %+.1f%%</text>
 <line id='xh' y1='%d' y2='%d' stroke='#9c9c9c' stroke-width='1' visibility='hidden'/>
-<circle id='xd' r='5' fill='%s' stroke='#0f1115' stroke-width='2' visibility='hidden'/>
+<circle id='xd' r='5' fill='%s' stroke='#14263A' stroke-width='2' visibility='hidden'/>
 <rect x='%d' y='%d' width='%d' height='%d' fill='transparent' id='hit'/>
 </svg>
-<div id='tip' style='position:absolute;display:none;background:#1c212b;border:1px solid #333;border-radius:6px;
+<div id='tip' style='position:absolute;display:none;background:#1B3049;border:1px solid #2c4666;border-radius:6px;
 padding:6px 9px;font-size:12px;pointer-events:none;white-space:nowrap'></div>
 </div>
 <script>
@@ -138,14 +138,14 @@ padding:6px 9px;font-size:12px;pointer-events:none;white-space:nowrap'></div>
    xd.setAttribute('cx',best[0]); xd.setAttribute('cy',best[1]); xd.setAttribute('visibility','visible');
    tip.style.display='block';
    tip.innerHTML='<b>'+(best[2]>=0?'+':'')+best[2].toFixed(1)+'%%</b> &middot; '+best[3]+
-                 '<br><span style="color:#9c9c9c">'+best[4]+'</span>';
+                 '<br><span style="color:#8A9BB0">'+best[4]+'</span>';
    var left=best[0]*r.width/%d+12; if (left>r.width-170) left-=190;
    tip.style.left=left+'px'; tip.style.top=(best[1]*r.height/%d-10)+'px';
  });
  svg.addEventListener('mouseleave', function(){ tip.style.display='none';
    xh.setAttribute('visibility','hidden'); xd.setAttribute('visibility','hidden'); });
 })();
-</script>""" % (W, H, grid, xlab, path, SERIES, X(end[0]), Y(end[1]), SERIES, X(end[0]) - 8, Y(end[1]) - 10,
+</script>""" % (W, H, grid, xlab, path, SERIES, X(end[0]), Y(end[1]), SERIES, X(end[0]) - 10, Y(end[1]) - 14,
                  now_pct, T, H - B, SERIES, L, T, W - L - R, H - T - B, data, W, W, H)
 
 
@@ -159,7 +159,7 @@ def spark(vals):
     pts = " ".join("%.1f,%.1f" % (i * w / (len(vals) - 1), h - 2 - (v - lo) / rng * (h - 4))
                    for i, v in enumerate(vals))
     zero = h - 2 - (0 - lo) / rng * (h - 4)
-    return ("<svg width='%d' height='%d'><line x1='0' x2='%d' y1='%.1f' y2='%.1f' stroke='#333'/>"
+    return ("<svg width='%d' height='%d'><line x1='0' x2='%d' y1='%.1f' y2='%.1f' stroke='#2c4666'/>"
             "<polyline points='%s' fill='none' stroke='%s' stroke-width='1.5'/></svg>" % (
                 w, h, w, zero, zero, pts, POS if vals[-1] >= 0 else NEG))
 
@@ -177,6 +177,21 @@ def bucket_table(title, note, rows):
                                                           cls(pnl), 100.0 * pnl / cost if cost else 0))
     out.append("</table>")
     return "".join(out)
+
+
+def running_chart(con):
+    """The dashboard's chart: running bots' P&L % over time."""
+    bots = [b for b in running_bots(con) if start_of(con, b)]
+    if not bots:
+        return ""
+    start = sum(start_of(con, b) for b in bots)
+    now = 0.0
+    for b in bots:
+        r = con.execute("SELECT v FROM paper_wallet WHERE k=?", ("cash:" + b,)).fetchone()
+        held = con.execute("SELECT COALESCE(SUM(qty*mark_px),0) FROM paper_positions WHERE bot=? AND status='open'",
+                           (b,)).fetchone()[0]
+        now += (float(r[0]) if r else 0.0) + held - start_of(con, b)
+    return line_chart(history_points(con, bots, start), 100.0 * now / start)
 
 
 def bot_link(b):
@@ -213,7 +228,7 @@ def render_pnl(con, css, show_all=False, live_js=""):
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
            "<title>Poly Desk - P&amp;L</title>",
-           "<style>%s .chartbox{background:#161a22;border-radius:8px;padding:12px;margin:8px 0 18px} th.n{text-align:right}</style>"
+           "<style>%s .chartbox{padding:14px;margin:8px 0 18px} th.n{text-align:right}</style>"
            "</head><body>" % css,
            "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
@@ -370,7 +385,7 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
            "<title>%s - Poly Desk</title>" % esc(name),
-           "<style>%s .chartbox{background:#161a22;border-radius:8px;padding:12px;margin:8px 0 18px} "
+           "<style>%s .chartbox{padding:14px;margin:8px 0 18px} "
            "th.n{text-align:right}</style></head><body>" % css,
            "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
@@ -379,8 +394,8 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
         esc(name), "" if on else "<span class='pill'>paused</span>", switch_button(name, on, back)))
     out.append("<p class='muted'>%s</p>" % esc(paper.BOTS.get(name, "")))
     out.append("<div class='cards'>")
-    for k, v, c in (("Wallet now", "$%s" % "{:,.2f}".format(cash + held), ""),
-                    ("Profit / loss", "%s (%+.1f%%)" % (money(total), 100.0 * total / start if start else 0), cls(total)),
+    for k, v, c in (("Profit / loss", "%s (%+.1f%%)" % (money(total), 100.0 * total / start if start else 0), cls(total)),
+                    ("Wallet now", "$%s" % "{:,.2f}".format(cash + held), ""),
                     ("Finished bets", "%d (%s won)" % (len(pn), ("%.0f%%" % (100.0 * len(wins) / len(pn))) if pn else "-"), ""),
                     ("Needs to win", "-" if need is None else "%.0f%%" % need, ""),
                     ("Open bets (if sold now)", money(op), cls(op)),

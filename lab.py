@@ -1009,7 +1009,13 @@ def scoreboard(con):
 # --------------------------------------------------------------------------- #
 
 # Swaps in fresh page content every 30 seconds without reloading (keeps scroll, no flash)
-LIVE_JS = """<script>
+NAV_JS = """<script>
+document.querySelectorAll('nav a').forEach(function(a){
+  var h = a.getAttribute('href'), p = location.pathname;
+  if ((h === '/' && p === '/') || (h !== '/' && p.indexOf(h) === 0)) a.classList.add('here'); });
+</script>"""
+
+LIVE_JS = NAV_JS + """<script>
 (function(){
   var last = Date.now(), badge = document.getElementById('live');
   function tick(){ if (badge) { var s = Math.round((Date.now()-last)/1000);
@@ -1039,25 +1045,59 @@ LIVE_JS = """<script>
 </script>"""
 
 CSS = """
-button.sw{font:12px system-ui;border-radius:5px;padding:2px 8px;cursor:pointer;border:1px solid #3a4150;
-  background:#1c212b;color:#cfd5df}
-button.sw.on{border-color:#1f6f35;color:#7ee29a}
-button.sw:hover{filter:brightness(1.3)}
-body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f1115;color:#e6e6e6}
-header{padding:16px 24px;border-bottom:1px solid #262a33;display:flex;gap:24px;align-items:baseline;flex-wrap:wrap}
-h1{font-size:20px;margin:0}h2{font-size:16px;margin:28px 0 8px}
-main{padding:0 24px 40px}.muted{color:#8b93a3;font-size:13px}
-table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #20242c;vertical-align:top}
-th{color:#8b93a3;font-weight:600}td.n{text-align:right;font-variant-numeric:tabular-nums}
-.pos{color:#3fb950}.neg{color:#f85149}.pill{padding:2px 6px;border-radius:4px;background:#20242c}
-.err{background:#3a1d1d;padding:8px 12px;border-radius:6px;margin-top:12px}
-.note{background:#161a22;padding:10px 14px;border-radius:6px;font-size:13px;line-height:1.5}
-.cards{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}
-.card{background:#161a22;border-radius:10px;padding:14px 18px;min-width:150px}
-.card .k{color:#8b93a3;font-size:12px}.card .v{font-size:24px;font-weight:600;margin-top:4px}
-nav a{color:#8ab4f8;margin-right:16px;text-decoration:none;font-size:14px}
-a{color:#8ab4f8}
+@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap');
+:root{--night:#0D1B2A;--stand:#14263A;--stand2:#1B3049;--line:#223853;--chalk:#E9EEF3;--dug:#8A9BB0;
+  --amber:#FFB547;--win:#3DDC84;--loss:#FF6B6B;--link:#9CC8FF}
+*{box-sizing:border-box}
+body{font-family:Barlow,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:var(--night);color:var(--chalk);
+  font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+header{position:sticky;top:0;z-index:5;padding:12px 28px;display:flex;gap:28px;align-items:center;flex-wrap:wrap;
+  background:rgba(13,27,42,.94);backdrop-filter:blur(8px);border-bottom:2px solid var(--amber)}
+h1{font-family:'Barlow Condensed',sans-serif;font-size:26px;font-weight:700;margin:0;letter-spacing:.5px}
+h2{font-family:'Barlow Condensed',sans-serif;font-size:22px;font-weight:600;margin:36px 0 6px;letter-spacing:.3px}
+main{padding:4px 28px 60px;max-width:1500px}
+.muted{color:var(--dug);font-size:13.5px}
+p.muted{max-width:80ch}
+nav{display:flex;gap:4px}
+nav a{color:var(--dug);text-decoration:none;font-size:15px;font-weight:600;padding:6px 12px;border-radius:6px}
+nav a:hover{color:var(--chalk);background:var(--stand)}
+nav a.here{color:var(--night);background:var(--amber)}
+a{color:var(--link);text-decoration-thickness:1px;text-underline-offset:2px}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:6px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dug);font-weight:600;font-size:13px;position:sticky;top:58px;background:var(--night);z-index:1}
+tbody tr:hover td,tr:hover td{background:rgba(27,48,73,.55)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+td.job{max-width:46ch}
+td.job,div.job{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;border-bottom:0}
+.pos{color:var(--win)}.neg{color:var(--loss)}
+.pill{padding:1px 8px;border-radius:999px;background:var(--stand2);color:var(--dug);font-size:12px;font-weight:600;
+  vertical-align:2px}
+.err{background:#3a1d24;padding:10px 14px;border-radius:8px;margin-top:12px;border-left:3px solid var(--loss)}
+.note{background:var(--stand);padding:12px 16px;border-radius:8px;font-size:14px;line-height:1.55;margin-top:14px}
+.cards{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}
+.card{background:var(--stand);border-radius:10px;padding:12px 18px 14px;min-width:150px}
+.card .k{color:var(--dug);font-size:13px;font-weight:500}
+.card .v{font-family:'Barlow Condensed',sans-serif;font-size:30px;font-weight:600;margin-top:2px;
+  font-variant-numeric:tabular-nums;letter-spacing:.3px}
+.cards .card:first-child{background:var(--stand2);box-shadow:inset 4px 0 0 var(--amber);padding-left:22px;min-width:230px}
+.cards .card:first-child .v{font-size:40px;font-weight:700}
+button.sw{font:600 12px Barlow,system-ui;border-radius:999px;padding:3px 10px;cursor:pointer;
+  border:1px solid var(--line);background:var(--stand);color:var(--dug)}
+button.sw.on{border-color:rgba(61,220,132,.5);color:var(--win)}
+button.sw:hover{color:var(--chalk);border-color:var(--dug)}
+input,select{font:inherit;background:var(--stand);color:var(--chalk);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+button{font:inherit}
+.chartbox{background:var(--stand) !important;border-radius:10px !important}
+#live{font-size:12.5px}
+tr.off td{opacity:.5}tr.off:hover td{opacity:.85}
+@media (max-width:700px){header{position:static;padding:10px 14px;gap:8px 10px}main{padding:4px 14px 40px}
+  nav a{padding:5px 9px;font-size:14px;white-space:nowrap}header .status{font-size:12px}#live{display:none}
+  .card .v{font-size:24px}.cards .card:first-child .v{font-size:32px}
+  th{position:static}.cards .card{flex:1 1 140px}.cards .card:first-child{flex-basis:100%}
+  table{display:block;overflow-x:auto;white-space:nowrap}td.job{white-space:normal;min-width:260px}}
+@media (prefers-reduced-motion:reduce){*{transition:none !important}}
 """
 
 
@@ -1199,7 +1239,12 @@ def render_wallet(con):
         out.append("<div class='card'><div class='k'>%s</div><div class='v %s'>%s</div></div>" % (k, c, v))
     out.append("</div>")
     pts = [(r[0], r[1]) for r in con.execute("SELECT ts, equity FROM paper_equity ORDER BY ts")]
-    out.append(equity_svg(pts[-2000:], start))
+    try:
+        import pnl as pnl_page
+        out.append("<h2>Running bots: P&amp;L % over time</h2>" + pnl_page.running_chart(con))
+    except Exception as e:
+        log.warning("chart problem: %s", e)
+        out.append(equity_svg(pts[-2000:], start))
 
     out.append("<h2>Bots</h2><p class='muted'>Each bot has its own pretend wallet, like separate players at a table, "
                "so their bets never cancel each other out. <b>Luck meter:</b> after 20+ finished bets, says whether "
@@ -1225,14 +1270,16 @@ def render_wallet(con):
         ranked.append((value - b_start[0], bot, job, b_start[0], value, r[0] or 0, r[1] or 0, r[2] or 0))
     en = con.execute("SELECT v FROM status WHERE k='paper_enabled'").fetchone()
     enabled = set(json.loads(en[0])) if en and en[0] else set(paper.BOTS)
-    for b_pnl, bot, job, b_start, value, n_open, n_closed, wins in sorted(ranked, reverse=True):
+    ranked.sort(key=lambda r: (r[1] in enabled, r[0]), reverse=True)   # running bots first, best on top
+    for b_pnl, bot, job, b_start, value, n_open, n_closed, wins in ranked:
         bot_label = "<a href='/bot?name=%s'>%s</a>" % (urllib.parse.quote(bot), esc(bot))
         if bot not in enabled:
             bot_label += " <span class='pill'>paused</span>"
         bot_label += switch_button(bot, bot in enabled, "/")
-        out.append("<tr><td><b>%s</b></td><td class='muted'>%s</td><td class='n'>$%s</td>"
+        out.append(("<tr class='off'>" if bot not in enabled else "<tr>") +
+                   "<td><b>%s</b></td><td class='muted'><div class='job' title='%s'>%s</div></td><td class='n'>$%s</td>"
                    "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td>" % (
-                       bot_label, esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
+                       bot_label, esc(job), esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
                        n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-")
                    + since_fix(con, bot, b_pnl) + luck_meter(con, bot))
     out.append("</table>")
@@ -1364,7 +1411,7 @@ def render_prices(cfg, query):
            "<meta http-equiv='refresh' content='60'><title>Poly Desk - Live prices</title>",
            "<style>%s</style></head><body>" % CSS,
            "<header><h1>Poly Desk &middot; Live prices</h1><nav><a href='/'>Dashboard</a>"
-           "<a href='/pnl'>P&amp;L</a><a href='/prices'>Live prices</a></nav>"
+           "<a href='/pnl'>P&amp;L</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted'>%s open markets &middot; prices from %s &middot; refreshes every minute</span></header><main>"
            % ("{:,}".format(total), esc(iso(float(st["last_cycle"])) if st.get("last_cycle") else "-"))]
     out.append("<form method='get' style='margin:16px 0;display:flex;gap:8px;flex-wrap:wrap'>"
@@ -1387,7 +1434,7 @@ def render_prices(cfg, query):
                        "<td class='n'>%.0f%%</td></tr>" % (esc(m["title"]), esc(m["category"]),
                                                           m["ask"] * 100, (1 - m["bid"]) * 100, mid))
         out.append("</table>")
-    out.append("</main></body></html>")
+    out.append("</main>" + NAV_JS + "</body></html>")
     return "".join(out)
 
 
