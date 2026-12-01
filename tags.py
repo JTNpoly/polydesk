@@ -22,7 +22,7 @@ MLB = ("diamondbacks braves orioles sox cubs reds guardians rockies tigers astro
 TOPICS = [
     ("Table tennis", "#C6E05A", r"table.tennis|setka"),
     ("Tennis", "#C6E05A", r"\btennis\b|\batp\b|\bwta\b|\bsets?\b"),
-    ("Esports", "#9B7BEA", r"esports|ebattles|league of legends|counter.strike|valorant|dota|\bfifa\b.*\(|"
+    ("Esports", "#9B7BEA", r"esports|ebattles|ebasketball|efootball|ehockey|esoccer|nba ?2k|madden|league of legends|counter.strike|valorant|dota|\bfifa\b.*\(|"
                            r"\w+ \(\w{3,}\) vs\.? \w+ \(\w{3,}\)"),
     ("Soccer", "#2EC4B6", r"soccer|\bfc\b|premier league|la liga|serie a|bundesliga|champions league|\bmls\b|"
                           r"brasileir|ligue 1|eredivisie|liga mx|\bcopa\b|\buefa\b|\bfifa\b|world cup|\bcf\b|\bsc\b"),

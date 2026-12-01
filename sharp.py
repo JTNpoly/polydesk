@@ -34,6 +34,8 @@ BOOKS = ["pinnacle", "betonlineag", "lowvig", "draftkings", "fanduel", "betmgm",
 NOT_MONEYLINE = re.compile(r"(spread|total|over|under|points|handicap|margin|\bby\b|1st|first|2nd|second|"
                            r"cover|reach|score|record|assists|rebounds|three|yards|touchdown|td|"
                            r"third|fourth|3rd|4th|overtime|\bot\b|exact|both|"
+                           r"ebasketball|efootball|ehockey|esoccer|ebattles|esports|e-sports|\bnba ?2k|\bmadden|"
+                           r"\(\w{3,}\) vs\.? [^()]+\(\w{3,}\)|"
                            r"half|quarter|period|inning|\+\d|-\d|\d\.5|mvp|season|champion|playoff|division|"
                            r"conference|super bowl|finals|series|draft|award|wins?\s+\d)", re.I)
 
