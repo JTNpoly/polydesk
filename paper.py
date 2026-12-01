@@ -105,7 +105,8 @@ NOT_DEADLINE = re.compile(r"(\bbtc\b|bitcoin|\beth\b|ethereum|solana|\bsol\b|\bx
 
 
 # Markets that are really coin flips or live games in disguise (Favorites skips these)
-COIN_FLIP_WORDS = re.compile(r"(up or down|upcoming|scheduled for|table.tennis|esports|ebattles|"
+# Coin-flip-like markets. NOT "upcoming"/"scheduled for": real NFL/NBA games use those words too.
+COIN_FLIP_WORDS = re.compile(r"(up or down|table.tennis|esports|ebattles|"
                              r"\b(btc|eth|sol|xrp|doge|bitcoin|ethereum|solana)\b|price at|price on)", re.I)
 
 
