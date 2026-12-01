@@ -10,6 +10,7 @@ Each bot has a "job card": a simple rule saying when to buy and when to sell.
 
 import logging
 import math
+import sqlite3
 import random
 import re
 import time
@@ -47,6 +48,8 @@ BOTS = {
     "Favorites": "Priced 85-95c, toll is 1c, busy market (500+ traded), ends in 6 hours to 3 days; sports only "
                  "2+ hours before a known start time; no live games, crypto, table tennis "
                  "or esports: buy the likely winner. Holds until the result (waits up to 2 days for it).",
+    "Favorites (old rules)": "Favorites before the Dec 1 fix, kept for the record: it bought unlabeled "
+                             "table-tennis totals and matches about to start. Paused for good.",
     "Dip Flipper": "Sports, not live, busy market, real toll 2c or less: price DROPPED 5c+ -> buy, betting it "
                    "bounces back. Sells when the price is up 6c (win) or down 6c (loss), or after 2 hours.",
     "Rise Flipper": "Same markets: price ROSE 5c+ -> buy, betting it keeps rising. "
@@ -91,7 +94,6 @@ FLIPPERS = ("Dip Flipper", "Rise Flipper")
 RULES_CHANGED = {
     "Dip Flipper": "2026-11-30T21:15:00+00:00",   # fair 6c win / 6c loss lines
     "Rise Flipper": "2026-11-30T21:15:00+00:00",
-    "Favorites": "2026-12-01T17:15:00+00:00",     # busy markets only, sports only well before start
 }
 
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
@@ -154,6 +156,25 @@ class PaperDesk:
             con.commit()
         each = float(cfg.get("paper_start_cash", 1500)) / 4.0  # every bot gets the same $375
         added = False
+        # One-time split (Dec 1): Favorites' old-rules bets move to their own paused bot, for the record,
+        # and Favorites starts fresh with the fixed rules. Nothing is deleted.
+        if (not con.execute("SELECT 1 FROM paper_wallet WHERE k='done:favorites_split'").fetchone()
+                and con.execute("SELECT 1 FROM paper_wallet WHERE k='cash:Favorites'").fetchone()):
+            old_bot = "Favorites (old rules)"
+            cash_old = con.execute("SELECT v FROM paper_wallet WHERE k='cash:Favorites'").fetchone()[0]
+            start_old = con.execute("SELECT v FROM paper_wallet WHERE k='start:Favorites'").fetchone()[0]
+            con.execute("UPDATE paper_positions SET bot=? WHERE bot='Favorites'", (old_bot,))
+            try:
+                con.execute("UPDATE paper_bot_equity SET bot=? WHERE bot='Favorites'", (old_bot,))
+            except sqlite3.Error:
+                pass
+            con.execute("INSERT OR REPLACE INTO paper_wallet VALUES (?, ?)", ("cash:" + old_bot, cash_old))
+            con.execute("INSERT OR REPLACE INTO paper_wallet VALUES (?, ?)", ("start:" + old_bot, start_old))
+            con.execute("UPDATE paper_wallet SET v=? WHERE k='cash:Favorites'", (each,))
+            con.execute("UPDATE paper_wallet SET v=? WHERE k='start:Favorites'", (each,))
+            con.execute("INSERT INTO paper_wallet VALUES ('done:favorites_split', 1)")
+            log.info("split Favorites: old bets kept under '%s', Favorites restarted at $%.0f", old_bot, each)
+            added = True
         for bot in BOTS:
             if not con.execute("SELECT 1 FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone():
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
