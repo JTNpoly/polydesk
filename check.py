@@ -109,8 +109,26 @@ def self_check(cfg, db_connect):
         waiting = con.execute("SELECT COUNT(*) FROM paper_positions p JOIN markets m ON m.slug=p.slug "
                               "WHERE p.status='open' AND m.open=0").fetchone()[0]
         if waiting:
-            add("ok", "Waiting on results",
-                "%d bets in closed markets (paid out when results come, or sold after 4 hours)" % waiting)
+            rows = con.execute("SELECT p.slug, MIN(COALESCE(m.last_seen, p.opened_ts)) FROM paper_positions p "
+                               "JOIN markets m ON m.slug=p.slug WHERE p.status='open' AND m.open=0 "
+                               "GROUP BY p.slug").fetchall()
+            oldest_h = max((now - (r[1] or now)) / 3600 for r in rows) if rows else 0
+            try:
+                seen = json.loads(con.execute("SELECT v FROM status WHERE k='settle_seen'").fetchone()[0])
+            except Exception:
+                seen = {}
+            counts, fresh = {}, 0
+            for r in rows:
+                st = seen.get(r[0])
+                if st and now - st[1] < 3600:
+                    fresh += 1
+                key = (st[0] if st else "not checked yet").replace("MARKET_STATUS_", "").lower()
+                counts[key] = counts.get(key, 0) + 1
+            add("warn" if oldest_h > 24 else "ok", "Waiting on results",
+                "%d bets in closed markets, oldest closed %.0f h ago; %d of %d markets checked in the last hour "
+                "(quick bets sell after 4 h, hold-to-result bets wait up to 2 days)" % (
+                    waiting, oldest_h, fresh, len(rows)))
+            lines.append("          Polymarket says: " + ", ".join("%s %d" % kv for kv in sorted(counts.items())))
         nomark = con.execute("SELECT COUNT(*) FROM paper_positions WHERE status='open' "
                              "AND mark_px IS NULL").fetchone()[0]
         if nomark:

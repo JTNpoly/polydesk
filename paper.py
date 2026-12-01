@@ -277,7 +277,7 @@ class PaperDesk:
             if book.get("traded", 0) < self.cfg.get("flip_min_traded", 2000):
                 self.skipped["flip: too quiet"] = self.skipped.get("flip: too quiet", 0) + 1
                 return False
-        if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 2000):
+        if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 500):
             self._skip("longshot: too quiet")
             return False
         if hold_seconds and (real_exit is None or avg_in - real_exit > max_toll):

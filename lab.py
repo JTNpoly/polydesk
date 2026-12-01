@@ -290,7 +290,7 @@ class Api:
                     out.append(m)
             batch = None
             if n_batch and not n_new:
-                log.warning("market list repeated itself at offset %d - stopping there", offset)
+                log.info("market list repeated itself at offset %d - stopping there", offset)
                 break
             if progress and page % 5 == 0:
                 progress(raw_count)
@@ -867,14 +867,24 @@ class Lab:
     def settle_closed(self, t):
         """Look up final results for closed markets that have signals."""
         gap = self.cfg["settle_check_minutes"] * 60
-        rows = self.con.execute(
+        # 1) Markets where a bot has money riding: always first, checked every time they're due
+        bets = self.con.execute(
             "SELECT m.slug FROM markets m WHERE m.open=0 AND m.settle IS NULL "
             "AND (m.last_settle_check IS NULL OR m.last_settle_check < ?) "
-            "AND (m.slug IN (SELECT slug FROM signals) "
-            "     OR m.slug IN (SELECT slug FROM paper_positions WHERE status='open')"
+            "AND (m.slug IN (SELECT slug FROM paper_positions WHERE status='open')"
             "     OR m.slug IN (SELECT slug FROM paper_positions WHERE exit_why LIKE 'market closed, no result%' "
-            "                   AND closed_ts > ?)) LIMIT 50",
-            (t - gap, t - 14 * 86400)).fetchall()
+            "                   AND closed_ts > ?)) LIMIT 80",
+            (t - min(gap, 600), t - 14 * 86400)).fetchall()
+        # 2) Then recent signal markets (for the scoreboard), with whatever room is left
+        room = max(0, 50 - len(bets))
+        sigs = self.con.execute(
+            "SELECT m.slug FROM markets m WHERE m.open=0 AND m.settle IS NULL "
+            "AND (m.last_settle_check IS NULL OR m.last_settle_check < ?) "
+            "AND m.slug IN (SELECT slug FROM signals WHERE ts > ?) "
+            "ORDER BY m.last_settle_check IS NOT NULL, m.last_settle_check LIMIT ?",
+            (t - gap, t - 3 * 86400, room)).fetchall() if room else []
+        rows = list(bets) + list(sigs)
+        seen_status = {}
         for r in rows:
             slug = r["slug"]
             value = None
@@ -883,6 +893,7 @@ class Lab:
                 if "market_info" not in self.debug_raw:
                     self.remember_raw("market_info", info)
                 status = str(find_key(info, "status") or "").upper()
+                seen_status[slug] = status or "?"
                 # Only trust a result once Polymarket says the market is really decided
                 if "RESOLVED" in status or "SETTLED" in status:
                     data = self.api.settlement(slug)
@@ -908,6 +919,17 @@ class Lab:
                              (value, t, slug))
             if value is not None:
                 log.info("settled %s at %.0f", slug, value)
+        # For the self-check: what Polymarket says about markets our bets are waiting on
+        if bets:
+            try:
+                prev = json.loads(self.con.execute("SELECT v FROM status WHERE k='settle_seen'").fetchone()[0])
+            except Exception:
+                prev = {}
+            for r in bets:
+                if r["slug"] in seen_status:
+                    prev[r["slug"]] = [seen_status[r["slug"]], t]
+            prev = dict(sorted(prev.items(), key=lambda kv: -kv[1][1])[:60])
+            set_status(self.con, settle_seen=json.dumps(prev))
 
     # ---- main loop -------------------------------------------------------- #
     def run_forever(self):
