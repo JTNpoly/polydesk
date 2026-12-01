@@ -44,7 +44,8 @@ BOTS = {
     "Snapback": "Same jump: bet it bounces back. Sells after 1 hour.",
     "Copycat": "Kalshi or main Polymarket prices it 5c+ differently (more than the toll), toll is 1c: "
                "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
-    "Favorites": "Priced 85-95c, toll is 1c, ends in 6 hours to 3 days, no live games, crypto, table tennis "
+    "Favorites": "Priced 85-95c, toll is 1c, busy market (500+ traded), ends in 6 hours to 3 days; sports only "
+                 "2+ hours before a known start time; no live games, crypto, table tennis "
                  "or esports: buy the likely winner. Holds until the result (waits up to 2 days for it).",
     "Dip Flipper": "Sports, not live, busy market, real toll 2c or less: price DROPPED 5c+ -> buy, betting it "
                    "bounces back. Sells when the price is up 6c (win) or down 6c (loss), or after 2 hours.",
@@ -90,6 +91,7 @@ FLIPPERS = ("Dip Flipper", "Rise Flipper")
 RULES_CHANGED = {
     "Dip Flipper": "2026-11-30T21:15:00+00:00",   # fair 6c win / 6c loss lines
     "Rise Flipper": "2026-11-30T21:15:00+00:00",
+    "Favorites": "2026-12-01T17:15:00+00:00",     # busy markets only, sports only well before start
 }
 
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
@@ -279,6 +281,9 @@ class PaperDesk:
                 return False
         if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 500):
             self._skip("longshot: too quiet")
+            return False
+        if bot == "Favorites" and book.get("traded", 0) < self.cfg.get("favorites_min_traded", 500):
+            self._skip("favorites: too quiet")
             return False
         if hold_seconds and (real_exit is None or avg_in - real_exit > max_toll):
             # (Favorites holds to the end, so for it only the price paid matters)
@@ -470,6 +475,11 @@ class PaperDesk:
                 title = full_title(slug, p["title"])
                 if self.is_live(p, title, t):
                     continue
+                if (p.get("category") or "").lower() == "sports":
+                    # Sports: only well before a KNOWN start time (no matches about to start or already going)
+                    start = parse_ts(p.get("game_start"))
+                    if not start or start < t + self.cfg.get("favorites_min_hours_before_start", 2) * 3600:
+                        continue
                 if 0.85 <= p["ask"] <= 0.95 and (p["ask"] - p["bid"]) * 100 <= self.cfg.get("paper_max_toll_cents", 1) + 0.01:
                     if self.buy("Favorites", p, "YES", None, "priced %.0fc, ends soon" % (p["ask"] * 100), t,
                                 title, market_url(slug),
