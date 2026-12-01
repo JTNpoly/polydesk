@@ -1296,7 +1296,7 @@ def render_prices(cfg, query):
            "<meta http-equiv='refresh' content='60'><title>Poly Desk - Live prices</title>",
            "<style>%s</style></head><body>" % CSS,
            "<header><h1>Poly Desk &middot; Live prices</h1><nav><a href='/'>Dashboard</a>"
-           "<a href='/prices'>Live prices</a></nav>"
+           "<a href='/pnl'>P&amp;L</a><a href='/prices'>Live prices</a></nav>"
            "<span class='muted'>%s open markets &middot; prices from %s &middot; refreshes every minute</span></header><main>"
            % ("{:,}".format(total), esc(iso(float(st["last_cycle"])) if st.get("last_cycle") else "-"))]
     out.append("<form method='get' style='margin:16px 0;display:flex;gap:8px;flex-wrap:wrap'>"
@@ -1346,7 +1346,7 @@ def render_dashboard(cfg):
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
                "<meta http-equiv='refresh' content='60'><title>Poly Desk - Signal Lab</title>",
                "<style>%s</style></head><body>" % CSS]
-        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
+        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
         out.append("<span class='muted'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
         out.append("</header><main>")
@@ -1501,6 +1501,17 @@ def make_handler(cfg):
                 except Exception as e:
                     log.exception("prices page error")
                     body = ("Prices page error: %s" % esc(e)).encode()
+                ctype = "text/html; charset=utf-8"
+            elif self.path.startswith("/pnl"):
+                con = db_connect(cfg["db_path"])
+                try:
+                    import pnl
+                    body = pnl.render_pnl(con, CSS, show_all="all=1" in self.path).encode("utf-8")
+                except Exception as e:
+                    log.exception("pnl page error")
+                    body = ("P&L page error (tell Claude): %s" % esc(e)).encode()
+                finally:
+                    con.close()
                 ctype = "text/html; charset=utf-8"
             elif self.path.startswith("/check"):
                 body = check.self_check(cfg, db_connect).encode("utf-8")

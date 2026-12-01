@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS paper_positions (
 );
 CREATE INDEX IF NOT EXISTS pp_status ON paper_positions(status);
 CREATE TABLE IF NOT EXISTS paper_equity (ts REAL PRIMARY KEY, equity REAL, cash REAL);
+CREATE TABLE IF NOT EXISTS paper_bot_equity (ts REAL, bot TEXT, equity REAL, start REAL, PRIMARY KEY (ts, bot));
 CREATE TABLE IF NOT EXISTS paper_orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bot TEXT, slug TEXT, title TEXT, url TEXT, game TEXT, side TEXT,
@@ -488,6 +489,16 @@ class PaperDesk:
             self.last_equity = t
             eq, cash = self.equity()
             self.con.execute("INSERT OR REPLACE INTO paper_equity VALUES (?,?,?)", (t, eq, cash))
+            # Per-bot value too, for the P&L page's history chart
+            for bot in BOTS:
+                st = self.con.execute("SELECT v FROM paper_wallet WHERE k=?", ("start:" + bot,)).fetchone()
+                if not st:
+                    continue
+                held = self.con.execute("SELECT COALESCE(SUM(qty*mark_px),0) FROM paper_positions "
+                                        "WHERE bot=? AND status='open'", (bot,)).fetchone()[0]
+                self.con.execute("INSERT OR REPLACE INTO paper_bot_equity VALUES (?,?,?,?)",
+                                 (t, bot, self.cash(bot) + held, st[0]))
+            self.con.execute("DELETE FROM paper_bot_equity WHERE ts < ?", (t - 30 * 86400,))
 
     def fix_late_results(self, t):
         """
