@@ -189,22 +189,10 @@ class PaperDesk:
             con.execute("INSERT INTO paper_wallet VALUES ('done:favorites_split', 1)")
             log.info("split Favorites: old bets kept under '%s', Favorites restarted at $%.0f", old_bot, each)
             added = True
-        if not con.execute("SELECT 1 FROM paper_wallet WHERE k='done:holder_cleanup'").fetchone():
-            bad = []
-            for r in con.execute("SELECT p.id, p.bot, p.cost, p.title, m.end_date FROM paper_positions p "
-                                 "LEFT JOIN markets m ON m.slug=p.slug WHERE p.status='open' "
-                                 "AND p.bot IN ('Rise Holder','Dip Holder')").fetchall():
-                end = parse_ts(r[4])
-                if (not end or end > time.time() + 3 * 86400) or COIN_FLIP_WORDS.search(r[3] or ""):
-                    bad.append(r)
-            for pid, bot, cost, _title, _end in bad:
-                con.execute("UPDATE paper_positions SET status='closed', closed_ts=?, exit_px=entry_px, exit_fee=0, "
-                            "pnl=0, exit_why='cancelled: bought by a bug (fixed Dec 1), money returned' "
-                            "WHERE id=?", (time.time(), pid))
-                con.execute("UPDATE paper_wallet SET v=v+? WHERE k=?", (cost, "cash:" + bot))
-            con.execute("INSERT INTO paper_wallet VALUES ('done:holder_cleanup', ?)", (len(bad),))
-            if bad:
-                log.info("cancelled %d Holder bets made by the futures/fake-price bug", len(bad))
+        try:
+            self._holder_cleanup(con)
+        except Exception as e:   # never let a one-time cleanup stop the robot from starting
+            log.warning("holder cleanup skipped: %s", e)
         for bot in BOTS:
             if not con.execute("SELECT 1 FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone():
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
@@ -225,6 +213,26 @@ class PaperDesk:
         except Exception:
             pass
         self._books = {}      # slug -> (time, book): don't ask for the same book twice in one scan
+
+    def _holder_cleanup(self, con):
+        if con.execute("SELECT 1 FROM paper_wallet WHERE k='done:holder_cleanup'").fetchone():
+            return
+        if True:
+            bad = []
+            for r in con.execute("SELECT p.id, p.bot, p.cost, p.title, m.end_date FROM paper_positions p "
+                                 "LEFT JOIN markets m ON m.slug=p.slug WHERE p.status='open' "
+                                 "AND p.bot IN ('Rise Holder','Dip Holder')").fetchall():
+                end = parse_ts(r[4])
+                if (not end or end > time.time() + 3 * 86400) or COIN_FLIP_WORDS.search(r[3] or ""):
+                    bad.append(r)
+            for pid, bot, cost, _title, _end in bad:
+                con.execute("UPDATE paper_positions SET status='closed', closed_ts=?, exit_px=entry_px, exit_fee=0, "
+                            "pnl=0, exit_why='cancelled: bought by a bug (fixed Dec 1), money returned' "
+                            "WHERE id=?", (time.time(), pid))
+                con.execute("UPDATE paper_wallet SET v=v+? WHERE k=?", (cost, "cash:" + bot))
+            con.execute("INSERT INTO paper_wallet VALUES ('done:holder_cleanup', ?)", (len(bad),))
+            if bad:
+                log.info("cancelled %d Holder bets made by the futures/fake-price bug", len(bad))
 
     def book(self, slug):
         if not self.book_fn:
