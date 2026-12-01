@@ -194,6 +194,10 @@ class PaperDesk:
             self._holder_cleanup(con)
         except Exception as e:   # never let a one-time cleanup stop the robot from starting
             log.warning("holder cleanup skipped: %s", e)
+        try:
+            self._esports_cleanup(con)
+        except Exception as e:
+            log.warning("esports cleanup skipped: %s", e)
         for bot in BOTS:
             if not con.execute("SELECT 1 FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone():
                 con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
@@ -240,6 +244,35 @@ class PaperDesk:
             scale = floor / worth
             for l in legs:
                 self.con.execute("UPDATE paper_positions SET mark_px=? WHERE id=?", (min(1.0, (l[5] or 0) * scale), l[0]))
+
+    def _esports_cleanup(self, con):
+        """
+        One time: bets on video-game versions of real teams (ebasketball etc.) were bought only because
+        of a matching bug. Cancel them and give the money back, open or finished. They stay listed.
+        """
+        if con.execute("SELECT 1 FROM paper_wallet WHERE k='done:esports_cleanup'").fetchone():
+            return
+        esports = re.compile(r"ebasketball|efootball|ehockey|esoccer|ebattles|esports|e-sports|\bnba ?2k|\bmadden|"
+                             r"\(\w{3,}\) vs\.? [^()\-]+\(\w{3,}\)", re.I)
+        bots = ("Sharp Picker", "Sharp Picker Lite", "Steam Chaser", "ESPN Odds Picker", "Revenge Bot",
+                "Rise Holder", "Dip Holder", "Favorites", "Longshot Fader", "Whale Follower", "Store Bot")
+        n = 0
+        for r in con.execute("SELECT id, bot, status, cost, pnl, title FROM paper_positions WHERE bot IN (%s)"
+                             % ",".join("?" * len(bots)), bots).fetchall():
+            if not esports.search(r[5] or ""):
+                continue
+            if r[2] == "open":
+                back = r[3] or 0.0                     # never finished: return what it cost
+            else:
+                back = -(r[4] or 0.0)                  # finished: undo its profit or loss
+            con.execute("UPDATE paper_positions SET status='closed', closed_ts=COALESCE(closed_ts, ?), pnl=0, "
+                        "exit_px=entry_px, exit_fee=0, exit_why='cancelled: matched to a video-game match by "
+                        "mistake (bug), money returned' WHERE id=?", (time.time(), r[0]))
+            con.execute("UPDATE paper_wallet SET v=v+? WHERE k=?", (back, "cash:" + r[1]))
+            n += 1
+        con.execute("INSERT INTO paper_wallet VALUES ('done:esports_cleanup', ?)", (n,))
+        if n:
+            log.info("cancelled %d bets made by the e-sports matching bug", n)
 
     def _holder_cleanup(self, con):
         if con.execute("SELECT 1 FROM paper_wallet WHERE k='done:holder_cleanup'").fetchone():
