@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import html
 import json
+import re
 import logging
 import os
 import sqlite3
@@ -1010,6 +1011,11 @@ def scoreboard(con):
 
 # Swaps in fresh page content every 30 seconds without reloading (keeps scroll, no flash)
 NAV_JS = """<script>
+(function(){ var l = document.createElement('link'); l.rel = 'icon';
+  l.href = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>" +
+    "<rect width='64' height='64' rx='14' fill='#0D1B2A'/><rect x='10' y='10' width='44' height='44' rx='9' fill='#FFB547'/>" +
+    "<text x='32' y='43' font-family='Arial Black,Arial' font-weight='900' font-size='26' text-anchor='middle' fill='#0D1B2A'>PD</text></svg>");
+  document.head.appendChild(l); })();
 document.querySelectorAll('nav a').forEach(function(a){
   var h = a.getAttribute('href'), p = location.pathname;
   if ((h === '/' && p === '/') || (h !== '/' && p.indexOf(h) === 0)) a.classList.add('here'); });
@@ -1092,6 +1098,36 @@ button{font:inherit}
 .chartbox{background:var(--stand) !important;border-radius:10px !important}
 #live{font-size:12.5px}
 tr.off td{opacity:.5}tr.off:hover td{opacity:.85}
+h1{display:flex;align-items:center;gap:10px}
+h1::before{content:'';width:16px;height:16px;border-radius:4px;background:var(--amber);
+  box-shadow:0 0 12px rgba(255,181,71,.55)}
+.badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12.5px;font-weight:600;white-space:nowrap}
+.badge.wait{background:#1B3049;color:var(--dug)}
+.badge.good{background:rgba(61,220,132,.16);color:var(--win)}
+.badge.bad{background:rgba(255,107,107,.16);color:var(--loss)}
+.badge.lean-good{background:rgba(61,220,132,.08);color:#9fe6bd}
+.badge.lean-bad{background:rgba(255,107,107,.08);color:#f3a9a9}
+.badge.warn{background:rgba(255,181,71,.16);color:var(--amber)}
+.wbar{height:4px;background:#1B3049;border-radius:2px;margin-top:4px;min-width:44px}
+.wbar i{display:block;height:4px;border-radius:2px;background:var(--dug)}
+.today{display:flex;flex-wrap:wrap;gap:0;margin:14px 0 4px;border:1px solid var(--line);border-radius:10px;
+  overflow:hidden;width:fit-content;max-width:100%}
+.today .seg{padding:9px 18px;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.today .seg:last-child{border-right:0}
+.today .k{font-size:12px;color:var(--dug)}
+.today .v{font-family:'Barlow Condensed',sans-serif;font-size:21px;font-weight:600;white-space:nowrap}
+.today .v small{font-family:Barlow,sans-serif;font-size:13px;font-weight:600}
+.today .seg:first-child{background:var(--stand2)}
+.chk{list-style:none;padding:0;margin:14px 0;max-width:1000px}
+.chk li{display:grid;grid-template-columns:96px 210px 1fr;gap:12px;padding:10px 12px;border-bottom:1px solid var(--line);
+  align-items:start}
+.chk li .name{font-weight:600}
+.chk li .sub{grid-column:3;color:var(--dug);font-size:13px;padding-left:0}
+.copybtn{font:600 14px Barlow,sans-serif;background:var(--amber);color:var(--night);border:0;border-radius:8px;
+  padding:9px 16px;cursor:pointer}
+.copybtn:hover{filter:brightness(1.08)}
+pre.diary{background:var(--stand);padding:12px 14px;border-radius:8px;font-size:12.5px;white-space:pre-wrap;max-width:1000px}
+@media (max-width:700px){.chk li{grid-template-columns:86px 1fr}.chk li .detail,.chk li .sub{grid-column:1/-1}}
 @media (max-width:700px){header{position:static;padding:10px 14px;gap:8px 10px}main{padding:4px 14px 40px}
   nav a{padding:5px 9px;font-size:14px;white-space:nowrap}header .status{font-size:12px}#live{display:none}
   .card .v{font-size:24px}.cards .card:first-child .v{font-size:32px}
@@ -1167,6 +1203,99 @@ def since_fix(con, bot, total_pnl):
     return "<td class='n %s'>%+.2f <span class='muted'>(%d bets)</span></td>" % (cls(r[0]), r[0], r[1])
 
 
+def render_check(text):
+    """The self-check, easy to read, with a one-click copy of the plain text for Claude."""
+    rows, subs, diary, in_diary = [], {}, [], False
+    for line in text.splitlines():
+        if line.startswith("Recent warnings"):
+            in_diary = True
+            continue
+        if in_diary:
+            if line.strip():
+                diary.append(line.strip())
+            continue
+        m = re.match(r"\[(OK|WARN|PROBLEM)\]\s+([^:]+):\s*(.*)", line)
+        if m:
+            rows.append([m.group(1), m.group(2), m.group(3), []])
+        elif line.startswith(" ") and rows and line.strip():
+            rows[-1][3].append(line.strip())
+    n_bad = sum(1 for r in rows if r[0] == "PROBLEM")
+    n_warn = sum(1 for r in rows if r[0] == "WARN")
+    verdict = ("<span class='badge bad'>%d problem%s</span>" % (n_bad, "" if n_bad == 1 else "s") if n_bad else
+               "<span class='badge warn'>%d to look at</span>" % n_warn if n_warn else
+               "<span class='badge good'>all healthy &#10003;</span>")
+    out = ["<!doctype html><html><head><meta charset='utf-8'>",
+           "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Self-check - Poly Desk</title>",
+           "<style>%s</style></head><body>" % CSS,
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
+           "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav></header><main>",
+           "<h2 style='display:flex;gap:12px;align-items:center'>Self-check %s</h2>" % verdict,
+           "<p class='muted'>Something look off? Press the button and paste it to Claude.</p>",
+           "<p><button class='copybtn' id='copy'>Copy for Claude</button> "
+           "<span class='muted' id='copied'></span> &nbsp; <a class='muted' href='/check?text=1'>plain text</a></p>",
+           "<textarea id='raw' style='position:absolute;left:-9999px' readonly>%s</textarea>" % esc(text),
+           "<ul class='chk'>"]
+    tag = {"OK": "good", "WARN": "warn", "PROBLEM": "bad"}
+    word = {"OK": "OK", "WARN": "Look at", "PROBLEM": "Problem"}
+    for lvl, name, detail, extra in rows:
+        out.append("<li><span><span class='badge %s'>%s</span></span><span class='name'>%s</span>"
+                   "<span class='detail'>%s</span>%s</li>" % (
+                       tag[lvl], word[lvl], esc(name), esc(detail),
+                       "".join("<span class='sub'>%s</span>" % esc(x) for x in extra)))
+    out.append("</ul><h2>Robot's diary</h2><p class='muted'>Warnings and errors since its last restart.</p>")
+    out.append("<pre class='diary'>%s</pre>" % (esc("\n".join(diary)) if diary and diary != ["none"] else
+                                                "Nothing to report."))
+    out.append("""</main><script>
+document.getElementById('copy').addEventListener('click', function(){
+  var t = document.getElementById('raw'), msg = document.getElementById('copied');
+  function done(){ msg.textContent = 'Copied! Now paste it to Claude.'; }
+  function fallback(){ t.select(); try { document.execCommand('copy'); done(); }
+    catch (e) { msg.textContent = 'Open the plain text version and copy it.'; } }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t.value).then(done, fallback); return; }
+  fallback();
+});
+</script>""" + NAV_JS + "</body></html>")
+    return "".join(out)
+
+
+def win_bar(wins, n):
+    if not n:
+        return "-"
+    pct = 100.0 * wins / n
+    return ("%.0f%%<div class='wbar'><i style='width:%.0f%%'></i></div>" % (pct, pct))
+
+
+def today_strip(con):
+    """One scoreboard line: how the running bots did today (Central time)."""
+    try:
+        import pnl as pnl_page
+        from datetime import datetime as _dt
+        bots = pnl_page.running_bots(con)
+        midnight = _dt.now(pnl_page.CHI).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        ph = ",".join("?" * len(bots))
+        rows = con.execute("SELECT bot, COUNT(*), COALESCE(SUM(pnl),0) FROM paper_positions WHERE status='closed' "
+                           "AND closed_ts >= ? AND bot IN (%s) GROUP BY bot" % ph, [midnight] + bots).fetchall()
+        opened = con.execute("SELECT COUNT(*) FROM paper_positions WHERE opened_ts >= ? AND bot IN (%s)" % ph,
+                             [midnight] + bots).fetchone()[0]
+    except Exception:
+        return ""
+    total = sum(r[2] for r in rows)
+    done = sum(r[1] for r in rows)
+    best = max(rows, key=lambda r: r[2]) if rows else None
+    worst = min(rows, key=lambda r: r[2]) if rows else None
+
+    def seg(k, v, c=""):
+        return "<div class='seg'><span class='k'>%s</span><span class='v %s'>%s</span></div>" % (k, c, v)
+    parts = [seg("Today", "%s$%.2f" % ("+" if total >= 0 else "-", abs(total)), cls(total)),
+             seg("Bets placed", "%d" % opened), seg("Bets finished", "%d" % done)]
+    if best and best[2] > 0:
+        parts.append(seg("Best bot", "%s <small class='pos'>+$%.2f</small>" % (esc(best[0]), best[2])))
+    if worst and worst[2] < 0:
+        parts.append(seg("Worst bot", "%s <small class='neg'>-$%.2f</small>" % (esc(worst[0]), -worst[2])))
+    return "<div class='today'>%s</div>" % "".join(parts)
+
+
 def luck_meter(con, bot):
     """
     Is a bot's result real, or could plain luck explain it? Looks at every finished
@@ -1180,22 +1309,24 @@ def luck_meter(con, bot):
                                       "AND pnl IS NOT NULL AND opened_ts >= ?", (bot, since))]
     n = len(pnls)
     if n < 20:
-        return "<td class='muted'>too early (%d/20 bets%s)</td></tr>" % (n, note)
+        return ("<td><span class='badge wait'>too early</span> <span class='muted'>%d/20 bets%s</span></td></tr>"
+                % (n, note))
     mean = sum(pnls) / n
     var = sum((x - mean) ** 2 for x in pnls) / (n - 1)
     sd = var ** 0.5
     score = mean / (sd / n ** 0.5) if sd > 0 else 0.0
     if score >= 2.5:
-        txt, c = "probably a real edge &#9989;", "pos"
+        txt, c = "probably a real edge &#10003;", "good"
     elif score <= -2.5:
-        txt, c = "probably really losing &#10060;", "neg"
+        txt, c = "probably really losing &#10005;", "bad"
     elif score >= 1:
-        txt, c = "looks good, could still be luck", ""
+        txt, c = "looks good, could be luck", "lean-good"
     elif score <= -1:
-        txt, c = "looks bad, could still be luck", ""
+        txt, c = "looks bad, could be luck", "lean-bad"
     else:
-        txt, c = "could be luck either way", "muted"
-    return "<td class='%s' title='score %.1f from %d bets'>%s%s</td></tr>" % (c, score, n, txt, (" (" + note[2:] + ")") if note else "")
+        txt, c = "could be luck either way", "wait"
+    return "<td title='score %.1f from %d bets'><span class='badge %s'>%s</span>%s</td></tr>" % (
+        score, n, c, txt, (" <span class='muted'>(" + note[2:] + ")</span>") if note else "")
 
 
 def render_wallet(con):
@@ -1229,6 +1360,7 @@ def render_wallet(con):
                    "</div></div>" % (len(active), cls(a_pnl), "+" if a_pnl >= 0 else "-",
                                      "{:,.2f}".format(abs(a_pnl)), 100 * a_pnl / a_start))
     out.append("<h2>Pretend wallet</h2>")
+    out.append(today_strip(con))
     out.append("<div class='cards'>")
     out.append(running_card)
     for k, v, c in (("Wallet value (all bots)", "$" + "{:,.2f}".format(equity), ""),
@@ -1280,7 +1412,7 @@ def render_wallet(con):
                    "<td><b>%s</b></td><td class='muted'><div class='job' title='%s'>%s</div></td><td class='n'>$%s</td>"
                    "<td class='n %s'>%+.2f (%+.1f%%)</td><td class='n'>%d</td><td class='n'>%d</td><td class='n'>%s</td>" % (
                        bot_label, esc(job), esc(job), "{:,.2f}".format(value), cls(b_pnl), b_pnl, 100 * b_pnl / b_start,
-                       n_open, n_closed, ("%.0f%%" % (100.0 * wins / n_closed)) if n_closed else "-")
+                       n_open, n_closed, win_bar(wins, n_closed))
                    + since_fix(con, bot, b_pnl) + luck_meter(con, bot))
     out.append("</table>")
     try:
@@ -1689,8 +1821,11 @@ def make_handler(cfg):
                     con.close()
                 ctype = "text/html; charset=utf-8"
             elif self.path.startswith("/check"):
-                body = check.self_check(cfg, db_connect).encode("utf-8")
-                ctype = "text/plain; charset=utf-8"
+                text = check.self_check(cfg, db_connect)
+                if "text=1" in self.path:
+                    body, ctype = text.encode("utf-8"), "text/plain; charset=utf-8"
+                else:
+                    body, ctype = render_check(text).encode("utf-8"), "text/html; charset=utf-8"
             elif self.path.startswith("/debug"):
                 con = db_connect(cfg["db_path"])
                 try:
