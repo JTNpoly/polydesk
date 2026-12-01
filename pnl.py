@@ -70,7 +70,7 @@ def history_points(con, bots, start_total):
     return [(ts, 100.0 * v / start_total, how) for ts, v, how in pts]
 
 
-def line_chart(points, now_pct):
+def line_chart(points, now_pct, start_money=0.0):
     """One series: P&L % over time, zero line, crosshair tooltip."""
     if points:
         points = list(points) + [(time.time(), now_pct, "now (cash + open bets)")]
@@ -112,7 +112,8 @@ def line_chart(points, now_pct):
                        X(d.timestamp()), X(d.timestamp()), T, H - B, X(d.timestamp()), H - 10,
                        d.strftime("%a %b %-d")) for d in days)
     data = json.dumps([[round(X(ts), 1), round(Y(v), 1), round(v, 2),
-                        datetime.fromtimestamp(ts, CHI).strftime("%a %-I:%M %p"), how] for ts, v, how in points])
+                        datetime.fromtimestamp(ts, CHI).strftime("%a %b %-d, %-I:%M %p"), how,
+                        round(v * start_money / 100.0, 2)] for ts, v, how in points])
     end = points[-1]
     return """
 <div class='chartbox' style='position:relative'>
@@ -138,7 +139,8 @@ padding:6px 9px;font-size:12px;pointer-events:none;white-space:nowrap'></div>
    xh.setAttribute('x1',best[0]); xh.setAttribute('x2',best[0]); xh.setAttribute('visibility','visible');
    xd.setAttribute('cx',best[0]); xd.setAttribute('cy',best[1]); xd.setAttribute('visibility','visible');
    tip.style.display='block';
-   tip.innerHTML='<b>'+(best[2]>=0?'+':'')+best[2].toFixed(1)+'%%</b> &middot; '+best[3]+
+   var usd = best[5]; var money = (usd>=0?'+$':'-$') + Math.abs(usd).toFixed(2);
+   tip.innerHTML='<b>'+money+'</b> ('+(best[2]>=0?'+':'')+best[2].toFixed(1)+'%%) &middot; '+best[3]+
                  '<br><span style="color:#8A9BB0">'+best[4]+'</span>';
    var left=best[0]*r.width/%d+12; if (left>r.width-170) left-=190;
    tip.style.left=left+'px'; tip.style.top=(best[1]*r.height/%d-10)+'px';
@@ -192,7 +194,7 @@ def running_chart(con):
         held = con.execute("SELECT COALESCE(SUM(qty*mark_px),0) FROM paper_positions WHERE bot=? AND status='open'",
                            (b,)).fetchone()[0]
         now += (float(r[0]) if r else 0.0) + held - start_of(con, b)
-    return line_chart(history_points(con, bots, start), 100.0 * now / start)
+    return line_chart(history_points(con, bots, start), 100.0 * now / start, start)
 
 
 def bot_link(b):
@@ -234,9 +236,9 @@ def render_pnl(con, css, show_all=False, live_js=""):
            "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"]
-    out.append("<p class='muted'>Showing: <b>%s</b> &middot; <a href='/pnl%s'>%s</a></p>" % (
-        "running bots only" if not show_all else "every bot ever, including paused",
-        "" if show_all else "?all=1", "show only running bots" if show_all else "include paused bots"))
+    out.append("<div class='chips' style='margin-top:12px'><a class='chip%s' href='/pnl'>Running bots</a>"
+               "<a class='chip%s' href='/pnl?all=1'>All time, every bot</a></div>" % (
+                   "" if show_all else " here", " here" if show_all else ""))
 
     # ---- headline cards
     out.append("<div class='cards'>")
@@ -253,7 +255,7 @@ def render_pnl(con, css, show_all=False, live_js=""):
     out.append("<h2>P&amp;L %% over time</h2><p class='muted'>Hover to see the value at any time. Earlier part counts "
                "finished bets only; from %s on it also counts open bets (5-minute snapshots).</p>" % (
                    "the first snapshot"))
-    out.append(line_chart(history_points(con, bots, start_total), now_pct) if bots else "")
+    out.append(line_chart(history_points(con, bots, start_total), now_pct, start_total) if bots else "")
 
     # ---- per-bot deep dive
     out.append("<h2>Each bot, in depth</h2><p class='muted'><b>Needs to win</b> = the win % a bot needs just to "
@@ -406,7 +408,7 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
     out.append("</div><p><b>Luck meter:</b> %s</p>" % luck)
 
     out.append("<h2>Its P&amp;L % over time</h2>")
-    out.append(line_chart(history_points(con, [name], start), 100.0 * total / start if start else 0))
+    out.append(line_chart(history_points(con, [name], start), 100.0 * total / start if start else 0, start))
 
     rows = con.execute("SELECT COALESCE(exit_why,'?'), COUNT(*), SUM(CASE WHEN pnl>0 THEN 1 ELSE 0 END), "
                        "COALESCE(SUM(pnl),0), COALESCE(SUM(cost),0) FROM paper_positions WHERE bot=? AND "
