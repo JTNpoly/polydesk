@@ -168,6 +168,17 @@ def self_check(cfg, db_connect):
             for nm in sh.get("near_misses") or []:
                 lines.append("          near miss: " + nm)
 
+        # 6c. Revenge Bot
+        row = con.execute("SELECT v FROM status WHERE k='revenge'").fetchone()
+        rv = json.loads(row[0]) if row and row[0] else None
+        if rv:
+            if rv.get("error"):
+                add("warn", "Revenge Bot", rv["error"])
+            else:
+                add("ok", "Revenge Bot", "%d past games loaded (%d days read), %d revenge rematches coming up, "
+                    "%d Polymarket markets matched" % (rv.get("games", 0), rv.get("days", 0), rv.get("rematches", 0),
+                                                       rv.get("matched", 0)))
+
         # 7. Phone alerts
         add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",
             "on" if cfg.get("ntfy_topic") else "not set up")

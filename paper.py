@@ -82,6 +82,9 @@ BOTS = {
     "Deadline Decay": "Not sports. 'Will X happen by [date]?' markets priced 3-15c, ending in 1-14 days: drama "
                       "usually doesn't happen, so bet NO (85-97c). Skips crypto prices and coin flips. "
                       "Holds until the result.",
+    "Revenge Bot": "NBA, NHL, NFL rematches this season: if a team LOST BIG last time (10+ points, or 2+ goals "
+                   "in the NHL), bet on it to win the rematch when it's priced 20-80c, the market is busy and the "
+                   "game is 2+ hours away. Fans overrate the last result. Holds until the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (500+ traded), not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
@@ -98,7 +101,7 @@ RULES_CHANGED = {
 }
 
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
-               "Whale Follower", "Consistency Checker", "Steam Chaser", "Deadline Decay")
+               "Whale Follower", "Consistency Checker", "Steam Chaser", "Deadline Decay", "Revenge Bot")
 
 # "more than 221.5", "at least 3", "above 90,000": the number in a ladder question
 LADDER_RE = re.compile(r"\b(more than|at least|above|greater than|higher than)\s+\$?([0-9][0-9,]*(?:\.[0-9]+)?)", re.I)
@@ -314,6 +317,9 @@ class PaperDesk:
                 return False
         if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 500):
             self._skip("longshot: too quiet")
+            return False
+        if bot == "Revenge Bot" and book.get("traded", 0) < self.cfg.get("revenge_min_traded", 500):
+            self._skip("revenge: too quiet")
             return False
         if bot == "Favorites" and book.get("traded", 0) < self.cfg.get("favorites_min_traded", 500):
             self._skip("favorites: too quiet")
@@ -619,6 +625,35 @@ class PaperDesk:
             s.pop("p", None)
             s.pop("px", None)
         return seen
+
+    # ---- Revenge Bot --------------------------------------------------------- #
+    def revenge_bets(self, matches, info, current, t, full_title, market_url, game_of):
+        """matches: [(slug, team, _, game_label, ...)] from the matcher; info: game_label -> revenge dict."""
+        bot = "Revenge Bot"
+        if bot not in self.enabled:
+            return
+        bought, done_games = 0, set()
+        for m in matches:
+            slug, team, game = m[0], m[1], m[3]
+            r = info.get(game)
+            p = current.get(slug)
+            if not r or not p:
+                continue
+            side = "YES" if team == r["team"] else "NO"     # the market's YES team vs the revenge team
+            px = p["ask"] if side == "YES" else 1.0 - p["bid"]
+            if not (0.20 <= px <= 0.80):
+                self._skip("revenge: price outside 20-80c")
+                continue
+            if bought >= 3 or self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 37):
+                break
+            gm = game_of(slug) if game_of else None
+            if game in done_games or (gm and self.game_count(bot, gm) >= 1):
+                continue   # one revenge bet per game ("Lakers YES" and "Rockets NO" are the same bet)
+            why = "%s lost to %s %s on %s: revenge bet on %s" % (
+                r["team"], r["beat_by"], r["score"], r["when"], r["team"])
+            if self.buy(bot, p, side, None, why, t, full_title(slug, p.get("title") or ""), market_url(slug), gm):
+                bought += 1
+                done_games.add(game)
 
     # ---- Bundle Bot ---------------------------------------------------------- #
     def _cost_for_qty(self, slug, qty, coef):

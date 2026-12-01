@@ -503,6 +503,14 @@ class Lab:
         except Exception as e:
             log.warning("Sportsbook Picker off: %s", e)
         self.sharp_seen = []
+        self.revenge = None
+        try:
+            import revenge
+            import sharp as _sharp
+            self.revenge = revenge.Rematches(cfg, self.con)
+            self.revenge_matcher = _sharp.SharpOdds(cfg, HERE)   # same Polymarket game matching as the Sharp Picker
+        except Exception as e:
+            log.warning("Revenge Bot off: %s", e)
         if sources and (cfg["use_kalshi"] or cfg["use_polymarket"]):
             self.cross = sources.CrossMarkets(cfg, lambda base: Api(dict(cfg, api_base=base)))
             threading.Thread(target=self.cross_loop, daemon=True).start()
@@ -658,6 +666,19 @@ class Lab:
                 set_status(self.con, sharp_state=self.sharp.save())
             except Exception as e:
                 log.warning("Sportsbook Picker problem: %s", e)
+        if self.revenge:
+            try:
+                self.revenge.step(t0)
+                games = self.revenge.revenge_games(t0)
+                self.revenge_matcher.games = games
+                found = self.revenge_matcher.match(parsed, self.full_title, t0) if games else []
+                info = {"%s @ %s" % (g["away"], g["home"]): g["revenge"] for g in games}
+                self.paper.revenge_bets(found, info, parsed, t0, self.full_title, self.market_url, self.game_of)
+                rs = self.revenge.status(t0)
+                rs.update({"rematches": len(games), "matched": len(found)})
+                set_status(self.con, revenge=json.dumps(rs))
+            except Exception as e:
+                log.warning("Revenge Bot problem: %s", e)
         set_status(self.con, paper_skipped=json.dumps(self.paper.skipped),
                    paper_enabled=json.dumps(sorted(self.paper.enabled)))
         if t0 - self.last_events >= self.cfg["events_every_minutes"] * 60:
