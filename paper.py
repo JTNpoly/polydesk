@@ -146,6 +146,21 @@ def parse_ts(s):
         return None
 
 
+# Season-long / future markets. Polymarket sometimes gives these a "game start" (the next game),
+# so the start date alone can't tell them apart from one game.
+SEASON_WORDS = re.compile(r"regular season|season (win|points|passing|rushing|receiving)|win total|"
+                          r"playoff|qualifier|champion|to win the|finishers|top \d|weeks? \d+ ?-|"
+                          r"relegat|mvp|award|of the year|division winner|conference to win|fantasy|"
+                          r"\b\d{3,4}(\.5)?\+", re.I)
+ONE_GAME = re.compile(r"\bvs?\.?\s|\s@\s|\bagainst\b|\bbeat\b|\bcover\b", re.I)
+
+
+def one_game(title):
+    """True only for a bet on a single game / match (not a season-long future)."""
+    t = title or ""
+    return bool(ONE_GAME.search(t)) and not SEASON_WORDS.search(t)
+
+
 class PaperDesk:
     def __init__(self, con, cfg):
         self.con = con
@@ -194,6 +209,10 @@ class PaperDesk:
             self._holder_cleanup(con)
         except Exception as e:   # never let a one-time cleanup stop the robot from starting
             log.warning("holder cleanup skipped: %s", e)
+        try:
+            self._futures_cleanup(con)
+        except Exception as e:
+            log.warning("futures cleanup skipped: %s", e)
         try:
             self._esports_cleanup(con)
         except Exception as e:
@@ -273,6 +292,25 @@ class PaperDesk:
         con.execute("INSERT INTO paper_wallet VALUES ('done:esports_cleanup', ?)", (n,))
         if n:
             log.info("cancelled %d bets made by the e-sports matching bug", n)
+
+    def _futures_cleanup(self, con):
+        """One time (Dec 2): Holders still bought season-long futures. Cancel the open ones, refund."""
+        if con.execute("SELECT 1 FROM paper_wallet WHERE k='done:futures_cleanup'").fetchone():
+            return
+        n = 0
+        for pid, bot, cost, title in con.execute(
+                "SELECT id, bot, cost, title FROM paper_positions WHERE status='open' "
+                "AND bot IN ('Rise Holder','Dip Holder')").fetchall():
+            if one_game(title):
+                continue
+            con.execute("UPDATE paper_positions SET status='closed', closed_ts=?, exit_px=entry_px, exit_fee=0, "
+                        "pnl=0, exit_why='cancelled: season-long bet bought by a bug (fixed Dec 2), money returned' "
+                        "WHERE id=?", (time.time(), pid))
+            con.execute("UPDATE paper_wallet SET v=v+? WHERE k=?", (cost, "cash:" + bot))
+            n += 1
+        con.execute("INSERT INTO paper_wallet VALUES ('done:futures_cleanup', ?)", (n,))
+        if n:
+            log.info("cancelled %d season-long Holder bets", n)
 
     def _holder_cleanup(self, con):
         if con.execute("SELECT 1 FROM paper_wallet WHERE k='done:holder_cleanup'").fetchone():
@@ -528,7 +566,7 @@ class PaperDesk:
             # A game market's "end date" can be weeks after the game: use the game's start when known
             finish = parse_ts(p.get("game_start")) or end
             if (finish and finish <= t + self.cfg.get("holder_max_days", 3) * 86400
-                    and not COIN_FLIP_WORDS.search(title or "")):
+                    and not COIN_FLIP_WORDS.search(title or "") and one_game(title)):
                 self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
                          t, title, url, game)
                 self.buy("Rise Holder", p, follow, None, "moved %+.0fc, betting the move was right" % move_c,
