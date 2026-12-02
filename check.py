@@ -177,7 +177,7 @@ def self_check(cfg, db_connect):
             why = None
             if esports.search(title or ""):
                 why = "video-game / e-sports market"
-            elif bot in game_bots and end_date:
+            elif bot in game_bots and end_date and not _re.search(r"\bvs\.?\b|\bv\b|against|\bat\b", title or "", _re.I):
                 try:
                     from datetime import datetime as _dt
                     end = _dt.fromisoformat(str(end_date).replace("Z", "+00:00")).timestamp()

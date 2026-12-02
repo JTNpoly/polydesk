@@ -46,7 +46,7 @@ BOTS = {
     "Snapback": "Same jump: bet it bounces back. Sells after 1 hour.",
     "Copycat": "Kalshi or main Polymarket prices it 5c+ differently (more than the toll), toll is 1c: "
                "bet Polymarket US catches up. Sells when the gap closes or after 1 day.",
-    "Favorites": "Priced 80-95c, toll is 1c, busy market (500+ traded), ends in 6 hours to 5 days; sports only "
+    "Favorites": "Priced 80-95c, toll is 1c, busy market (100+ traded), ends in 6 hours to 5 days; sports only "
                  "2+ hours before a known start time; no live games, crypto, table tennis "
                  "or esports: buy the likely winner. Holds until the result (waits up to 2 days for it).",
     "Favorites (old rules)": "Favorites before the Dec 1 fix, kept for the record: it bought unlabeled "
@@ -94,7 +94,7 @@ BOTS = {
     "ESPN Odds Picker": "NBA, NHL, NFL and college games: takes ESPN's free sportsbook odds (DraftKings), removes the "
                         "bookmaker's cut to get each team's fair chance, and buys when Polymarket sells a team 2c+ "
                         "cheaper (after the fee). Holds until the result.",
-    "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (500+ traded), not live, gap between buyers and "
+    "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (100+ traded), not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
                  "loss if the price drops 4c or after 2 hours. (Practice fills are a guess: rougher score.)",
@@ -409,17 +409,17 @@ class PaperDesk:
             if book.get("traded", 0) < self.cfg.get("flip_min_traded", 2000):
                 self._skip("flip: too quiet")
                 return False
-        if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 500):
+        if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 100):
             self._skip("longshot: too quiet")
             return False
         if bot in ("Rise Holder", "Dip Holder", "ESPN Odds Picker") and book.get("traded", 0) < self.cfg.get(
-                "holder_min_traded", 500):
+                "holder_min_traded", 100):
             self._skip("%s: too quiet" % bot.split()[0].lower())
             return False
-        if bot == "Revenge Bot" and book.get("traded", 0) < self.cfg.get("revenge_min_traded", 500):
+        if bot == "Revenge Bot" and book.get("traded", 0) < self.cfg.get("revenge_min_traded", 100):
             self._skip("revenge: too quiet")
             return False
-        if bot == "Favorites" and book.get("traded", 0) < self.cfg.get("favorites_min_traded", 500):
+        if bot == "Favorites" and book.get("traded", 0) < self.cfg.get("favorites_min_traded", 100):
             self._skip("favorites: too quiet")
             return False
         if not hold_seconds and bot in HOLD_TO_END and (
@@ -525,7 +525,9 @@ class PaperDesk:
                      t, title, url, game)
             # Same trigger, but hold to the result: one fee instead of two.
             # Only bets that finish within 3 days (no season-long futures), no coin flips / esports.
-            if (end and end <= t + self.cfg.get("holder_max_days", 3) * 86400
+            # A game market's "end date" can be weeks after the game: use the game's start when known
+            finish = parse_ts(p.get("game_start")) or end
+            if (finish and finish <= t + self.cfg.get("holder_max_days", 3) * 86400
                     and not COIN_FLIP_WORDS.search(title or "")):
                 self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
                          t, title, url, game)
@@ -1127,7 +1129,7 @@ class PaperDesk:
             book = self.book(slug)
             if not book:
                 continue
-            if book.get("traded", 0) < cfg.get("store_min_traded", 500):
+            if book.get("traded", 0) < cfg.get("store_min_traded", 100):
                 self._skip("store: too quiet")
                 continue
             bid = self.real_best(book, "bids", real_q)
