@@ -108,7 +108,12 @@ def tag_of(title, slug=""):
         # "basketball / football / hockey event": the pro league only if a pro team is named
         for sport, lg, names in (("basketball", "NBA", NBA), ("football", "NFL", NFL), ("hockey", "NHL", NHL)):
             if sport in low:
-                found = (lg, LEAGUE_COLORS[lg]) if words & set(names) else (sport.title(), "#8A9BB0")
+                if words & set(names):
+                    found = (lg, LEAGUE_COLORS[lg])
+                elif sport in ("basketball", "football"):   # no NBA/NFL team named = a college game
+                    found = ("College", "#9B7BEA")
+                else:
+                    found = (sport.title(), "#8A9BB0")
                 break
     if not found:
         scores = {lg: len(words & set(names)) for lg, names in (("NFL", NFL), ("NBA", NBA), ("NHL", NHL), ("MLB", MLB))}
