@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS espn_games (
 CREATE INDEX IF NOT EXISTS espn_pair ON espn_games(league, start);
 CREATE TABLE IF NOT EXISTS espn_days (league TEXT, day TEXT, fetched REAL, PRIMARY KEY (league, day));
 """
-EXTRA_COLS = ["home_ml REAL", "away_ml REAL", "odds_ts REAL", "home_loc TEXT", "away_loc TEXT"]
+EXTRA_COLS = ["home_ml REAL", "away_ml REAL", "odds_ts REAL", "home_loc TEXT", "away_loc TEXT",
+              "live_home REAL", "live_away REAL", "status_text TEXT"]
 
 
 def american_to_prob(x):
@@ -100,6 +101,10 @@ def parse_scoreboard(league, data):
                 "home_score": float(home.get("score") or 0) if st.get("completed") else None,
                 "away_score": float(away.get("score") or 0) if st.get("completed") else None,
                 "done": 1 if st.get("completed") else 0,
+                # the score as it is right now (also during the game) and ESPN's clock text, e.g. "Q3 5:21"
+                "live_home": float(home["score"]) if st.get("state") in ("in", "post") and home.get("score") not in (None, "") else None,
+                "live_away": float(away["score"]) if st.get("state") in ("in", "post") and away.get("score") not in (None, "") else None,
+                "status_text": (st.get("shortDetail") or st.get("detail") or "") if st.get("state") in ("in", "post") else "",
             })
         except (TypeError, ValueError, AttributeError):
             continue
@@ -130,10 +135,12 @@ class Rematches:
         for g in games:
             self.con.execute(
                 "INSERT OR REPLACE INTO espn_games (id, league, start, season_type, home, away, home_score, "
-                "away_score, done, home_ml, away_ml, odds_ts, home_loc, away_loc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "away_score, done, home_ml, away_ml, odds_ts, home_loc, away_loc, live_home, live_away, status_text) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (g["id"], g["league"], g["start"], g["season_type"], g["home"], g["away"], g["home_score"],
                  g["away_score"], g["done"], g.get("home_ml"), g.get("away_ml"),
-                 t if g.get("home_ml") else None, g.get("home_loc"), g.get("away_loc")))
+                 t if g.get("home_ml") else None, g.get("home_loc"), g.get("away_loc"),
+                 g.get("live_home"), g.get("live_away"), g.get("status_text") or ""))
 
     def step(self, t):
         """
@@ -153,7 +160,8 @@ class Rematches:
                 day = today + timedelta(days=i)
                 row = self.con.execute("SELECT fetched FROM espn_days WHERE league=? AND day=?",
                                        (short, day.isoformat())).fetchone()
-                if not row or t - row[0] > 1800:
+                fresh = 600 if i == 0 else 1800             # today: every 10 min, so scores stay current
+                if not row or t - row[0] > fresh:
                     todo.append((0, sport, league, short, day, extra))
             for i in range(2, back + 1):                   # older days: only once
                 day = today - timedelta(days=i)
