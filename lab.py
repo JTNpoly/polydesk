@@ -644,6 +644,12 @@ class Lab:
         parsed = {p["slug"]: p for p in plist}
         plist = None
         self.current = parsed
+        try:   # game start times for open bets, for the Bet schedule page
+            open_slugs = [r[0] for r in self.con.execute("SELECT DISTINCT slug FROM paper_positions WHERE status='open'")]
+            set_status(self.con, game_starts=json.dumps(
+                {s: parsed[s]["game_start"] for s in open_slugs if s in parsed and parsed[s].get("game_start")}))
+        except Exception as e:
+            log.info("game start save skipped: %s", e)
         n_signals = 0
         for p in parsed.values():
             n_signals += self.detect(p, t0)
@@ -1340,7 +1346,7 @@ def render_check(text):
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Self-check - Poly Desk</title>",
            "<style>%s</style></head><body>" % CSS,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav></header><main>",
            "<h2 style='display:flex;gap:12px;align-items:center'>Self-check %s</h2>" % verdict,
            "<p class='muted'>Something look off? Press the button and paste it to Claude.</p>",
@@ -1686,7 +1692,7 @@ def render_prices(cfg, query):
            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
            "<title>Poly Desk - Live prices</title>",
            "<style>%s</style></head><body>" % CSS,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted status'>%s open markets &middot; prices from %s</span>"
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"
@@ -1741,7 +1747,7 @@ def render_dashboard(cfg):
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
                "<title>Poly Desk</title>",
                "<style>%s</style></head><body>" % CSS]
-        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
+        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
         out.append("<span class='muted status'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>"
                    "<span class='muted' id='live' style='margin-left:auto'>live</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
@@ -1954,6 +1960,17 @@ def make_handler(cfg):
                 except Exception as e:
                     log.exception("bot page error")
                     body = ("Bot page error (tell Claude): %s" % esc(e)).encode()
+                finally:
+                    con.close()
+                ctype = "text/html; charset=utf-8"
+            elif self.path.startswith("/schedule"):
+                con = db_connect(cfg["db_path"])
+                try:
+                    import schedule
+                    body = schedule.render_schedule(con, CSS, LIVE_JS).encode("utf-8")
+                except Exception as e:
+                    log.exception("schedule page error")
+                    body = ("Bet schedule error (tell Claude): %s" % esc(e)).encode()
                 finally:
                     con.close()
                 ctype = "text/html; charset=utf-8"
