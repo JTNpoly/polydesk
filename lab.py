@@ -1499,6 +1499,19 @@ def render_wallet(con):
     out.append(today_strip(con))
     out.append("<div class='cards'>")
     out.append(running_card)
+    try:   # only bets that are fully finished (won or lost), running bots only; open bets left out
+        ph = ",".join("?" * len(active))
+        sr = con.execute("SELECT COUNT(*), COALESCE(SUM(pnl),0), COALESCE(SUM(pnl>0),0) FROM paper_positions "
+                         "WHERE status='closed' AND (exit_why IS NULL OR exit_why NOT LIKE 'cancelled%%') "
+                         "AND bot IN (%s)" % ph, list(active)).fetchone()
+        s_n, s_pnl, s_won = sr[0] or 0, sr[1] or 0.0, sr[2] or 0
+        out.append("<div class='card'><div class='k'>Settled bets only: running bots</div><div class='v %s'>%s$%s%s</div>"
+                   "<div class='muted' style='font-size:13px'>%d finished bets, %d won (%.0f%%)</div></div>" % (
+                       cls(s_pnl), "+" if s_pnl >= 0 else "-", "{:,.2f}".format(abs(s_pnl)),
+                       " (%+.1f%%)" % (100 * s_pnl / a_start) if a_start else "",
+                       s_n, s_won, 100.0 * s_won / s_n if s_n else 0))
+    except Exception as e:
+        log.info("settled card skipped: %s", e)
     for k, v, c in (("Wallet value (all bots)", "$" + "{:,.2f}".format(equity), ""),
                     ("All bots ever, incl. paused", "%s$%s (%+.1f%%)" % ("+" if pnl >= 0 else "-", "{:,.2f}".format(abs(pnl)),
                                                           100 * pnl / start), cls(pnl)),
