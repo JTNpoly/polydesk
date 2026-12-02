@@ -120,7 +120,9 @@ class Rematches:
         self.calls = 0
 
     def _get(self, url):
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 polydesk/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+                                                   "(KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                                                   "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=15) as r:
             return json.loads(r.read().decode("utf-8"))
 
@@ -138,6 +140,8 @@ class Rematches:
         A few ESPN calls per scan: first fill in the season's past days (once, then saved),
         then keep today and the next 3 days fresh (every 30 minutes).
         """
+        if t < getattr(self, "blocked_until", 0):
+            return       # ESPN said no recently: give it a rest instead of knocking again and again
         budget = self.cfg.get("revenge_calls_per_scan", 8)
         today = datetime.fromtimestamp(t, timezone.utc).date()
         todo = []
@@ -165,8 +169,9 @@ class Rematches:
                 self.con.execute("INSERT OR REPLACE INTO espn_days VALUES (?,?,?)", (short, day.isoformat(), t))
                 self.error = ""
             except Exception as e:
-                self.error = "couldn't read ESPN scores: %s" % e
+                self.error = "couldn't read ESPN scores: %s (resting 20 min, games already saved still work)" % e
                 log.info("Revenge Bot: %s", self.error)
+                self.blocked_until = t + 20 * 60
                 break
 
     def last_meeting(self, league, a, b, before):

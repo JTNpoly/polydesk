@@ -166,14 +166,14 @@ def self_check(cfg, db_connect):
         import re as _re
         weird = []
         rows = con.execute(
-            "SELECT p.bot, p.title, p.entry_px, p.mark_px, p.opened_ts, m.end_date FROM paper_positions p "
+            "SELECT p.bot, p.title, p.entry_px, p.mark_px, p.opened_ts, m.end_date, p.status FROM paper_positions p "
             "LEFT JOIN markets m ON m.slug=p.slug WHERE p.opened_ts > ? AND (p.exit_why IS NULL OR "
             "p.exit_why NOT LIKE 'cancelled%')", (now - 86400,)).fetchall()
         esports = _re.compile(r"ebasketball|efootball|ehockey|esoccer|ebattles|esports|nba ?2k|madden|"
                               r"\(\w{3,}\) vs\.? [^()\-]+\(\w{3,}\)", _re.I)
         game_bots = ("Sharp Picker", "Sharp Picker Lite", "Steam Chaser", "ESPN Odds Picker", "Revenge Bot",
                      "Rise Holder", "Dip Holder")
-        for bot, title, px, mark, ots, end_date in rows:
+        for bot, title, px, mark, ots, end_date, status in rows:
             why = None
             if esports.search(title or ""):
                 why = "video-game / e-sports market"
@@ -185,7 +185,9 @@ def self_check(cfg, db_connect):
                         why = "season-long market for a game bot"
                 except ValueError:
                     pass
-            if not why and px and mark is not None and px - mark > 0.15 and now - ots < 6 * 3600:
+            # a fake price shows right away; later drops are just the game going badly (or already lost)
+            if (not why and status == 'open' and px and mark is not None and px - mark > 0.15
+                    and now - ots < 30 * 60):
                 why = "bought %.0fc, real buyers pay %.0fc (fake price?)" % (px * 100, mark * 100)
             if why:
                 weird.append("%s: %s (%s)" % (bot, (title or "")[:60], why))
