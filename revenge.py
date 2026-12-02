@@ -142,6 +142,12 @@ class Rematches:
                  t if g.get("home_ml") else None, g.get("home_loc"), g.get("away_loc"),
                  g.get("live_home"), g.get("live_away"), g.get("status_text") or ""))
 
+    def _live(self, league, t):
+        """Is a game in this league going on right now (started, not finished)?"""
+        return bool(self.con.execute(
+            "SELECT 1 FROM espn_games WHERE league=? AND done=0 AND start<=? AND start>?",
+            (league, t, t - 5 * 3600)).fetchone())
+
     def step(self, t):
         """
         A few ESPN calls per scan: first fill in the season's past days (once, then saved),
@@ -160,7 +166,13 @@ class Rematches:
                 day = today + timedelta(days=i)
                 row = self.con.execute("SELECT fetched FROM espn_days WHERE league=? AND day=?",
                                        (short, day.isoformat())).fetchone()
-                fresh = 600 if i == 0 else 1800             # today: every 10 min, so scores stay current
+                if i == 0:   # today: fast only while a game in this league is being played
+                    fresh = (self.cfg.get("espn_live_seconds", 300) if self._live(short, t)
+                             else self.cfg.get("espn_idle_seconds", 1800))
+                elif i < 0:
+                    fresh = 3 * 3600   # yesterday: only late finals left to catch
+                else:
+                    fresh = 3600       # coming days: hourly is enough (odds count as fresh for 75 min)
                 if not row or t - row[0] > fresh:
                     todo.append((0, sport, league, short, day, extra))
             for i in range(2, back + 1):                   # older days: only once
