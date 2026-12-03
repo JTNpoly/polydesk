@@ -853,6 +853,19 @@ class Lab:
                     ev_slugs[m["slug"]] = ev["slug"]
         self.event_titles = titles
         self.event_slugs = ev_slugs
+        try:   # fix links of bets saved with a bad link (bought right after a restart, before events were read)
+            fixed = 0
+            for pid, slug in self.con.execute("SELECT id, slug FROM paper_positions WHERE url LIKE '%/market/%' "
+                                              "AND opened_ts > ?", (t - 30 * 86400,)).fetchall():
+                ev = ev_slugs.get(slug)
+                if ev:
+                    self.con.execute("UPDATE paper_positions SET url=? WHERE id=?",
+                                     ("https://polymarket.us/event/%s" % ev.replace("polymarket-us-", ""), pid))
+                    fixed += 1
+            if fixed:
+                log.info("fixed %d bet links", fixed)
+        except Exception as e:
+            log.info("link fix skipped: %s", e)
         for ev in events:
             mkts = ev.get("markets") or []
             if len(mkts) < 3:
