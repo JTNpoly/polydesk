@@ -161,6 +161,9 @@ def one_game(title):
     return bool(ONE_GAME.search(t)) and not SEASON_WORDS.search(t)
 
 
+STAKE_CHANGED = 1796164200   # 2026-12-01 16:30 Central: bets went from $25 to $10
+
+
 class PaperDesk:
     def __init__(self, con, cfg):
         self.con = con
@@ -209,8 +212,9 @@ class PaperDesk:
             self._holder_cleanup(con)
         except Exception as e:   # never let a one-time cleanup stop the robot from starting
             log.warning("holder cleanup skipped: %s", e)
-        try:
-            self._resize_old_bets(con, "Sharp Picker")
+        try:   # every bot's old $25 bets (before the Dec 1 switch to $10) -> $10
+            for (b,) in con.execute("SELECT DISTINCT bot FROM paper_positions").fetchall():
+                self._resize_old_bets(con, b)
         except Exception as e:
             log.warning("resize skipped: %s", e)
         try:
@@ -308,7 +312,7 @@ class PaperDesk:
         n, cash_change = 0, 0.0
         for pid, status, qty, cost, efee, xfee, pnl, why in con.execute(
                 "SELECT id, status, qty, cost, entry_fee, exit_fee, pnl, exit_why FROM paper_positions "
-                "WHERE bot=? AND cost > ?", (bot, new_stake * 1.5)).fetchall():
+                "WHERE bot=? AND cost > ? AND opened_ts < ?", (bot, new_stake * 1.5, STAKE_CHANGED)).fetchall():
             if (why or "").startswith("cancelled"):
                 continue
             f = new_stake / cost
