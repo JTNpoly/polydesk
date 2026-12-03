@@ -12,6 +12,7 @@ Past games are saved in the database, so a restart never re-downloads them.
 import json
 import logging
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -124,7 +125,28 @@ class Rematches:
         self.error = ""
         self.calls = 0
 
+    HOSTS = ["site.api.espn.com", "site.web.api.espn.com"]   # same data, two doors
+
     def _get(self, url):
+        """Try ESPN's usual door first; if it says no (403), try the other one. Remember what worked."""
+        last = None
+        hosts = list(self.HOSTS)
+        good = getattr(self, "good_host", None)
+        if good in hosts:
+            hosts.remove(good)
+            hosts.insert(0, good)
+        for host in hosts:
+            try:
+                data = self._get_one(url.replace("site.api.espn.com", host))
+                self.good_host = host
+                return data
+            except urllib.error.HTTPError as e:
+                last = e
+                if e.code not in (403, 429):
+                    raise
+        raise last
+
+    def _get_one(self, url):
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
                                                    "(KHTML, like Gecko) Version/17.0 Safari/605.1.15",
                                                    "Accept": "application/json"})
