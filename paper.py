@@ -210,6 +210,10 @@ class PaperDesk:
         except Exception as e:   # never let a one-time cleanup stop the robot from starting
             log.warning("holder cleanup skipped: %s", e)
         try:
+            self._resize_old_bets(con, "Sharp Picker")
+        except Exception as e:
+            log.warning("resize skipped: %s", e)
+        try:
             self._futures_cleanup(con)
         except Exception as e:
             log.warning("futures cleanup skipped: %s", e)
@@ -292,6 +296,35 @@ class PaperDesk:
         con.execute("INSERT INTO paper_wallet VALUES ('done:esports_cleanup', ?)", (n,))
         if n:
             log.info("cancelled %d bets made by the e-sports matching bug", n)
+
+    def _resize_old_bets(self, con, bot, new_stake=10.0):
+        """
+        One time: early bets were $25 each, now $10. Shrink that bot's old $25 bets to $10 so its
+        record is fair (every number on the bet - contracts, cost, fees, profit - scaled the same way).
+        """
+        flag = "done:resize:" + bot
+        if con.execute("SELECT 1 FROM paper_wallet WHERE k=?", (flag,)).fetchone():
+            return
+        n, cash_change = 0, 0.0
+        for pid, status, qty, cost, efee, xfee, pnl, why in con.execute(
+                "SELECT id, status, qty, cost, entry_fee, exit_fee, pnl, exit_why FROM paper_positions "
+                "WHERE bot=? AND cost > ?", (bot, new_stake * 1.5)).fetchall():
+            if (why or "").startswith("cancelled"):
+                continue
+            f = new_stake / cost
+            if status == "open":
+                cash_change += cost - cost * f            # less money tied up in the bet
+            else:
+                cash_change += (pnl or 0) * f - (pnl or 0)  # smaller win / smaller loss
+            con.execute("UPDATE paper_positions SET qty=?, cost=?, entry_fee=?, exit_fee=?, pnl=?, "
+                        "exit_why=CASE WHEN exit_why IS NULL THEN NULL ELSE exit_why || ' (resized $25 -> $10)' END "
+                        "WHERE id=?", ((qty or 0) * f, cost * f, (efee or 0) * f,
+                                       None if xfee is None else xfee * f, None if pnl is None else pnl * f, pid))
+            n += 1
+        con.execute("UPDATE paper_wallet SET v=v+? WHERE k=?", (cash_change, "cash:" + bot))
+        con.execute("INSERT INTO paper_wallet VALUES (?, ?)", (flag, n))
+        if n:
+            log.info("resized %d old $25 bets of %s to $%.0f (cash %+.2f)", n, bot, new_stake, cash_change)
 
     def _futures_cleanup(self, con):
         """One time (Dec 2): Holders still bought season-long futures. Cancel the open ones, refund."""
