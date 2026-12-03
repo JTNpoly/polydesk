@@ -55,7 +55,8 @@ def find(con, title, when=None):
     return best[1] if best else None
 
 
-def score_html(con, title, when=None, esc=str):
+def score_html(con, title, when=None, esc=str, winning=None):
+    """winning: True = our side is ahead (green), False = behind or tied (grey), None = unknown."""
     g = find(con, title, when)
     if not g:
         return ""
@@ -63,7 +64,10 @@ def score_html(con, title, when=None, esc=str):
     if a is None or h is None:
         return ""
     short = lambda n: n
-    color = "#9aa7b8" if done else "#5fd38a"
+    if winning is None:
+        color = "#9aa7b8" if done else "#5fd38a"
+    else:
+        color = "#5fd38a" if winning else "#9aa7b8"
     return ("<div style='margin-top:4px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Arial,sans-serif;"
             "font-size:14px;font-weight:700;color:%s'>%s %d &ndash; %d %s"
             "<span style='font-weight:500;opacity:.8'> &middot; %s</span></div>" % (

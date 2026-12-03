@@ -140,7 +140,7 @@ def render_schedule(con, css, live_js=""):
             out.append("<tr><td class='when%s'>%s</td><td>%s</td><td>%s</td><td>%s</td>"
                        "<td class='n'>%.0fc</td><td class='n'>%s</td><td class='n %s'>%s</td></tr>" % (
                            " soon" if soon else "", esc(when),
-                           tags.bet_cell(title, url, slug, esc=esc, cut=90) + scores.score_html(con, title, t if t < 9e12 else None, esc), bot_link(bot), esc(side),
+                           tags.bet_cell(title, url, slug, esc=esc, cut=90) + scores.score_html(con, title, t if t < 9e12 else None, esc, winning=(mark is not None and mark > 0.52)), bot_link(bot), esc(side),
                            (px or 0) * 100,
                            "%.0fc" % (mark * 100) if mark is not None else "-",
                            "pos" if (pnl_now or 0) >= 0 else "neg",

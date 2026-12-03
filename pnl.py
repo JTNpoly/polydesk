@@ -426,7 +426,7 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
             val = (qty or 0) * (mark or 0) - (cost or 0)
             out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0fc</td><td class='n'>%.0fc</td>"
                        "<td class='n %s'>%s</td><td class='muted'>%s</td><td class='muted'>%s</td></tr>" % (
-                           tags.bet_cell(title, url, "", esc, 90) + scores.score_html(con, title, None, esc),
+                           tags.bet_cell(title, url, "", esc, 90) + scores.score_html(con, title, None, esc, winning=(mark is not None and mark > 0.52)),
                            esc(side), (px or 0) * 100, (mark or 0) * 100, cls(val), money(val),
                            datetime.fromtimestamp(ots, CHI).strftime("%a %-I:%M %p"), esc((why or "").split("|")[0][:80])))
         out.append("</table>")
@@ -440,7 +440,7 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
             out.append("<tr><td>%s</td><td>%s</td><td class='n'>%.0fc</td><td class='n'>%s</td>"
                        "<td class='n %s'>%s</td><td class='muted'>%s</td><td class='muted'>%s</td></tr>" % (
                            tags.bet_cell(title, url, "", esc, 90) +
-                           (scores.score_html(con, title, cts - 3 * 3600, esc) if cts and time.time() - cts < 3 * 86400 else ""),
+                           (scores.score_html(con, title, cts - 3 * 3600, esc, winning=(pl or 0) > 0) if cts and time.time() - cts < 3 * 86400 else ""),
                            esc(side), (px or 0) * 100, "-" if xp is None else "%.0fc" % (xp * 100), cls(pl or 0),
                            money(pl or 0), datetime.fromtimestamp(cts, CHI).strftime("%a %-I:%M %p") if cts else "-",
                            esc(why or "")))
