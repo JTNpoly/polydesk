@@ -62,6 +62,23 @@ def _clock(t):
     return s
 
 
+def _espn_line(con, now):
+    """One line saying whether ESPN scores are flowing, so a missing score is never a mystery."""
+    try:
+        row = con.execute("SELECT v FROM status WHERE k='revenge'").fetchone()
+        rv = json.loads(row[0]) if row and row[0] else {}
+    except Exception:
+        rv = {}
+    if rv.get("error"):
+        return ("<p class='neg'><b>Scores paused:</b> ESPN isn't answering right now (%s). "
+                "The robot tries again by itself.</p>" % esc(rv["error"][:80]))
+    if rv.get("last_ok"):
+        mins = (now - rv["last_ok"]) / 60
+        return ("<p class='muted'>Scores from ESPN: last checked %.0f min ago, %d game(s) with a live score.</p>"
+                % (mins, rv.get("live_scores", 0)))
+    return "<p class='muted'>Scores from ESPN: waiting for the robot's first check since its last restart.</p>"
+
+
 def render_schedule(con, css, live_js=""):
     now = time.time()
     try:
@@ -88,7 +105,7 @@ def render_schedule(con, css, live_js=""):
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>",
            "<h2>Bet schedule</h2>",
            "<p class='muted'>Every open bet (%d), in the order its game happens. Times are Central. "
-           "<b>Live now</b> = the game already started.</p>" % len(items)]
+           "<b>Live now</b> = the game already started.</p>" % len(items), _espn_line(con, now)]
     if not items:
         out.append("<p class='muted'>No open bets right now.</p>")
     groups = []

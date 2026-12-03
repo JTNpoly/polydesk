@@ -188,6 +188,7 @@ class Rematches:
                 self._save(parse_scoreboard(short, data), t)
                 self.con.execute("INSERT OR REPLACE INTO espn_days VALUES (?,?,?)", (short, day.isoformat(), t))
                 self.error = ""
+                self.last_ok = t
             except Exception as e:
                 self.error = "couldn't read ESPN scores: %s (resting 20 min, games already saved still work)" % e
                 log.info("Revenge Bot: %s", self.error)
@@ -257,4 +258,8 @@ class Rematches:
         n_days = self.con.execute("SELECT COUNT(*) FROM espn_days").fetchone()[0]
         n_odds = self.con.execute("SELECT COUNT(*) FROM espn_games WHERE done=0 AND odds_ts > ?",
                                   (t - 75 * 60,)).fetchone()[0]
-        return {"games": n_done, "days": n_days, "with_odds": n_odds, "error": self.error}
+        live = self.con.execute("SELECT COUNT(*) FROM espn_games WHERE done=0 AND live_home IS NOT NULL "
+                                "AND start > ?", (t - 6 * 3600,)).fetchone()[0]
+        return {"games": n_done, "days": n_days, "with_odds": n_odds, "error": self.error,
+                "last_ok": getattr(self, "last_ok", 0), "live_scores": live,
+                "resting_until": getattr(self, "blocked_until", 0)}
