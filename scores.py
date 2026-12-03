@@ -63,6 +63,8 @@ def score_html(con, title, when=None, esc=str):
     if a is None or h is None:
         return ""
     short = lambda n: n
-    cls = "muted" if done else "pos"
-    return ("<div class='%s' style='font-size:12px;margin-top:2px'>%s %d - %d %s &middot; %s</div>" % (
-        cls, esc(short(away)), a, h, esc(short(home)), esc(txt or ("Final" if done else "live"))))
+    color = "#9aa7b8" if done else "#5fd38a"
+    return ("<div style='margin-top:4px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Arial,sans-serif;"
+            "font-size:14px;font-weight:700;color:%s'>%s %d &ndash; %d %s"
+            "<span style='font-weight:500;opacity:.8'> &middot; %s</span></div>" % (
+                color, esc(short(away)), a, h, esc(short(home)), esc(txt or ("Final" if done else "live"))))
