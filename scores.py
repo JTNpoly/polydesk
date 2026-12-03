@@ -69,3 +69,20 @@ def score_html(con, title, when=None, esc=str, winning=None):
             "font-size:14px;font-weight:700;color:%s'>%s %d &ndash; %d %s"
             "<span style='font-weight:500;opacity:.8'> &middot; %s</span></div>" % (
                 color, esc(short(away)), a, h, esc(short(home)), esc(txt or ("Final" if done else "live"))))
+
+
+def start_of(con, title, now=None):
+    """When the game in this title starts, from ESPN's schedule (nearest match to now), or None."""
+    now = now or time.time()
+    low = (title or "").lower()
+    if " vs" not in low and " at " not in low and "@" not in low:
+        return None
+    best = None
+    for league, start, home, away, hloc, aloc, *_ in _games(con):
+        if not start or abs(start - now) > 7 * 86400:
+            continue
+        if _has(low, _names(home, hloc)) and _has(low, _names(away, aloc)):
+            gap = abs(start - now)
+            if best is None or gap < best[0]:
+                best = (gap, start)
+    return best[1] if best else None

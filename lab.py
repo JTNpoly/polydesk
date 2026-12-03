@@ -712,8 +712,11 @@ class Lab:
         self.current = parsed
         try:   # game start times for open bets, for the Bet schedule page
             open_slugs = [r[0] for r in self.con.execute("SELECT DISTINCT slug FROM paper_positions WHERE status='open'")]
-            set_status(self.con, game_starts=json.dumps(
-                {s: parsed[s]["game_start"] for s in open_slugs if s in parsed and parsed[s].get("game_start")}))
+            row = self.con.execute("SELECT v FROM status WHERE k='game_starts'").fetchone()
+            keep = json.loads(row[0]) if row and row[0] else {}
+            keep = {s: v for s, v in keep.items() if s in open_slugs}    # remember starts of markets no longer listed
+            keep.update({s: parsed[s]["game_start"] for s in open_slugs if s in parsed and parsed[s].get("game_start")})
+            set_status(self.con, game_starts=json.dumps(keep))
         except Exception as e:
             log.info("game start save skipped: %s", e)
         n_signals = 0

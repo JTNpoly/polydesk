@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import betsum
+import paper
 import scores
 import tags
 from pnl import bot_link, esc
@@ -92,7 +93,14 @@ def render_schedule(con, css, live_js=""):
         "FROM paper_positions p LEFT JOIN markets m ON m.slug=p.slug WHERE p.status='open'").fetchall()
     items = []
     for bot, slug, title, url, side, px, mark, qty, cost, end in rows:
-        t, sure = when_of(title, starts.get(slug), end, now)
+        gs = starts.get(slug)
+        if not gs:
+            espn = scores.start_of(con, title, now)      # ESPN knows when the game is
+            if espn:
+                gs = datetime.fromtimestamp(espn, timezone.utc).isoformat()
+        t, sure = when_of(title, gs, end, now)
+        if sure == "ends" and paper.one_game(title):
+            t, sure = None, "?"     # a game's market "end date" is often weeks after the game: don't show it
         items.append((t if t else 9e12, sure, bot, slug, title, url, side, px, mark, qty, cost))
     items.sort(key=lambda x: (x[0], x[4] or ""))
 
@@ -113,7 +121,7 @@ def render_schedule(con, css, live_js=""):
     for it in items:
         t = it[0]
         if t >= 9e12:
-            label = "No date known"
+            label = "Game time unknown"
         elif it[1] == "game" and t <= now < t + 4 * 3600:
             label = "Live now (started)"
         elif t < now:
