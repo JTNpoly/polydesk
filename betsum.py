@@ -23,8 +23,19 @@ def _stat(word):
             "combined points, rebounds and assists": "pts+reb+ast"}.get(word, word)
 
 
+PERIOD = re.compile(r"\((1st|2nd|3rd|4th) (quarter|half|period)\)", re.I)
+
+
 def summary(title, side):
-    t = (title or "").strip()
+    s = _summary(title, side)
+    m = PERIOD.search(title or "")
+    if s and m and m.group(0).lower() not in s.lower():
+        s += " " + m.group(0).lower()
+    return s
+
+
+def _summary(title, side):
+    t = PERIOD.sub("", title or "").strip()
     yes = (side or "").upper() == "YES"
     # Spreads: "Will the NY Knicks cover -2.5 vs the MIL Bucks in ..."
     m = re.search(r"will the (.+?) cover ([+-]?\d+(?:\.\d+)?) vs the (.+?) in ", t, re.I)
@@ -39,7 +50,7 @@ def summary(title, side):
     m = re.search(r"total in (.+?) be more than (\d+(?:\.\d+)?)", t, re.I)
     if m:
         x = float(m.group(2))
-        return ("Over %s total" % _num(x)) if yes else ("Under %s total" % _num(x))
+        return ("Over %s total points" % _num(x)) if yes else ("Under %s total points" % _num(x))
     # Player props: "Will Zion Williamson record at least 20 points in ..."
     m = re.search(r"will (.+?) record at least (\d+(?:\.\d+)?) (.+?) in ", t, re.I)
     if m:

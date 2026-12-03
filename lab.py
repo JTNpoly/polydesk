@@ -361,6 +361,39 @@ def _subject_name(m):
     return ""
 
 
+SPORT_PREFIX = re.compile(r"^(nba|wnba|nfl|nhl|mlb|cfb|cbb|ncaab|ncaaf|wcbb|mls|epl|ufc|atp|wta|soccer|tennis|golf)-")
+
+
+def event_link(ev_slug):
+    """Game pages live at polymarket.us/sports/<league>/<event>, everything else at /event/<event>."""
+    ev = (ev_slug or "").replace("polymarket-us-", "")
+    m = SPORT_PREFIX.match(ev)
+    if m:
+        return "https://polymarket.us/sports/%s/%s" % (m.group(1), ev)
+    return "https://polymarket.us/event/%s" % ev
+
+
+PERIODS = [("1st quarter", r"1st quarter|first quarter|\bq1\b|-1q-|-q1-"),
+           ("2nd quarter", r"2nd quarter|second quarter|\bq2\b|-2q-|-q2-"),
+           ("3rd quarter", r"3rd quarter|third quarter|\bq3\b|-3q-|-q3-"),
+           ("4th quarter", r"4th quarter|fourth quarter|\bq4\b|-4q-|-q4-"),
+           ("1st half", r"1st half|first half|-1h-|-h1-|\b1h\b"),
+           ("2nd half", r"2nd half|second half|-2h-|-h2-|\b2h\b"),
+           ("1st period", r"1st period|first period|-1p-|-p1-"),
+           ("2nd period", r"2nd period|second period|-2p-|-p2-"),
+           ("3rd period", r"3rd period|third period|-3p-|-p3-")]
+
+
+def period_of(m):
+    """Totals / spreads for part of a game look the same as full-game ones in the title.
+    Find which part from the market's other fields. Only answer when exactly one part is named."""
+    bits = " ".join(str(m.get(k) or "") for k in ("slug", "subtitle", "sportsMarketType", "marketType",
+                                                   "period", "titleShort", "groupItemTitle", "description"))
+    low = "-" + bits.lower().replace(" ", " ") + "-"
+    hits = [name for name, pat in PERIODS if re.search(pat, low)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def parse_market(m):
     """Pull the fields we need out of one market object. Returns None if unusable."""
     slug = m.get("slug")
@@ -385,6 +418,10 @@ def parse_market(m):
         title = "%s - %s" % (title, who)
     if sub and RECORD_RE.match(sub) and not who:
         title = "%s (%s)" % (title, sub)  # no name found: keep the record so markets stay distinguishable
+    if re.search(r"\btotal in |\bcover\b|\bspread\b", title, re.I):
+        per = period_of(m)
+        if per and per not in title.lower():
+            title = "%s (%s)" % (title, per)
     return {
         "slug": slug,
         "title": title,
@@ -578,7 +615,7 @@ class Lab:
     def market_url(self, slug):
         ev = self.event_slugs.get(slug)
         if ev:
-            return "https://polymarket.us/event/%s" % ev.replace("polymarket-us-", "")
+            return event_link(ev)
         return "https://polymarket.us/market/%s" % slug
 
     def match_view(self):
@@ -632,6 +669,8 @@ class Lab:
 
         def parse_and_sample(m):
             p = parse_market(m)
+            if p and "total_market" not in self.debug_raw and "total in" in p["title"].lower():
+                self.debug_raw["total_market"] = json.dumps(m, default=str)[:3000]
             if p and len(samples) < 4 and len(p["title"].split()) <= 3:
                 keep = {k: m.get(k) for k in ("slug", "question", "title", "subtitle", "titleShort",
                                               "category", "subject", "marketSides", "sportsMarketType")}
@@ -855,12 +894,11 @@ class Lab:
         self.event_slugs = ev_slugs
         try:   # fix links of bets saved with a bad link (bought right after a restart, before events were read)
             fixed = 0
-            for pid, slug in self.con.execute("SELECT id, slug FROM paper_positions WHERE url LIKE '%/market/%' "
-                                              "AND opened_ts > ?", (t - 30 * 86400,)).fetchall():
+            for pid, slug, url in self.con.execute("SELECT id, slug, url FROM paper_positions WHERE opened_ts > ?",
+                                                   (t - 30 * 86400,)).fetchall():
                 ev = ev_slugs.get(slug)
-                if ev:
-                    self.con.execute("UPDATE paper_positions SET url=? WHERE id=?",
-                                     ("https://polymarket.us/event/%s" % ev.replace("polymarket-us-", ""), pid))
+                if ev and url != event_link(ev):
+                    self.con.execute("UPDATE paper_positions SET url=? WHERE id=?", (event_link(ev), pid))
                     fixed += 1
             if fixed:
                 log.info("fixed %d bet links", fixed)
