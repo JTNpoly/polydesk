@@ -64,10 +64,7 @@ def score_html(con, title, when=None, esc=str, winning=None):
     if a is None or h is None:
         return ""
     short = lambda n: n
-    if winning is None:
-        color = "#9aa7b8" if done else "#5fd38a"
-    else:
-        color = "#5fd38a" if winning else "#9aa7b8"
+    color = "#9aa7b8"   # always grey
     return ("<div style='margin-top:4px;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Arial,sans-serif;"
             "font-size:14px;font-weight:700;color:%s'>%s %d &ndash; %d %s"
             "<span style='font-weight:500;opacity:.8'> &middot; %s</span></div>" % (
