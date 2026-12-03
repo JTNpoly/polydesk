@@ -393,7 +393,10 @@ class PaperDesk:
             return False
         if self.holds(bot, p["slug"]) or self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
             return False
-        if self.game_count(bot, game) >= self.cfg.get("paper_max_per_game", 2):
+        cap = self.cfg.get("paper_max_per_game", 2)
+        if bot in HOLD_TO_END and bot not in ("Consistency Checker", "Bundle Bot"):
+            cap = self.cfg.get("hold_max_per_game", 1)   # one bet per game: no stacking one game 7 ways
+        if self.game_count(bot, game) >= cap:
             return False  # spread bets out: one game can't sink a bot
         seen = p["ask"] if side == "YES" else 1.0 - p["bid"]
         if not (0.02 <= seen <= 0.98):

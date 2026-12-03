@@ -394,6 +394,28 @@ def period_of(m):
     return hits[0] if len(hits) == 1 else None
 
 
+VS_RE = re.compile(r"([A-Za-z0-9.'&() ]{2,40}?)\s+vs\.?\s+([A-Za-z0-9.'&() ]{2,40}?)(?=\?|\s+-|\s+scheduled|\s+be\s|$)", re.I)
+
+
+def matchup_key(title):
+    """'Will Zion ... in LA Lakers vs. NO Pelicans?' and 'LA Lakers vs. NO Pelicans - Who will win' -> same key."""
+    t = re.sub(r"who will win in the upcoming [a-z ]*?event\s*", "", title or "", flags=re.I)
+    if t.lower().startswith("will ") and " in " in t.lower():   # props / spreads / totals: game after " in "
+        tail = t[t.lower().rfind(" in ") + 4:]
+        m = VS_RE.search(tail)
+    else:
+        m = None
+    m = m or VS_RE.search(t)
+    if not m:
+        return None
+    clean = lambda x: re.sub(r"[^a-z0-9]+", " ", re.sub(r"^(the|will the)\s+", "",
+                                                       re.sub(r"\(.*?\)", "", x).strip().lower())).strip()
+    a, b = clean(m.group(1)), clean(m.group(2))
+    if not a or not b:
+        return None
+    return "game:" + " | ".join(sorted([a, b]))
+
+
 def parse_market(m):
     """Pull the fields we need out of one market object. Returns None if unusable."""
     slug = m.get("slug")
@@ -605,11 +627,16 @@ class Lab:
         return title
 
     def game_of(self, slug):
-        """Which game/event a market belongs to, so bots don't pile onto one game."""
+        """Which game/event a market belongs to, so bots don't pile onto one game.
+        The teams in the title come first: a game's winner, spread, total and player-prop markets
+        can sit in different events, but they all name the same 'A vs. B'."""
+        title = self.full_title(slug, self.current.get(slug, {}).get("title", slug))
+        key = matchup_key(title)
+        if key:
+            return key
         ev = self.event_slugs.get(slug)
         if ev:
             return ev
-        title = self.full_title(slug, self.current.get(slug, {}).get("title", slug))
         return title.split(" - ")[0].lower()
 
     def market_url(self, slug):
