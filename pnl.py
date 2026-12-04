@@ -8,6 +8,7 @@ Everything here is computed from the paper_positions table:
 """
 
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -260,6 +261,10 @@ def render_pnl(con, css, show_all=False, live_js=""):
     out.append(line_chart(history_points(con, bots, start_total), now_pct, start_total) if bots else "")
 
     # ---- per-bot deep dive
+    try:
+        out.append(games_block(con))
+    except Exception as e:
+        out.append("<p class='muted'>Best/worst games: error (%s)</p>" % esc(e))
     out.append("<h2>Each bot, in depth</h2><p class='muted'><b>Needs to win</b> = the win % a bot needs just to "
                "break even, given how big its wins and losses are. If <b>Win %</b> is below it, the bot loses money. "
                "<b>Before fees</b> shows whether the idea works and fees are what's sinking it.</p>")
@@ -447,4 +452,60 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
                            esc(why or "")))
         out.append("</table>")
     out.append("</main>%s</body></html>" % live_js)
+    return "".join(out)
+
+def _matchup_name(title):
+    """'Will Zion ... in LA Lakers vs. NO Pelicans?' -> 'LA Lakers vs NO Pelicans' (as the title writes it)."""
+    import lab
+    t = re.sub(r"who will win in the upcoming [a-z ]*?event\s*", "", title or "", flags=re.I)
+    if t.lower().startswith("will ") and " in " in t.lower():
+        t = t[t.lower().rfind(" in ") + 4:]
+    m = lab.VS_RE.search(t)
+    if not m:
+        return None
+    clean = lambda x: re.sub(r"^(the|will the)\s+", "", x.strip(), flags=re.I)
+    return "%s vs %s" % (clean(m.group(1)), clean(m.group(2)))
+
+
+def games_block(con, hours=24):
+    """Finished bets of the last day grouped by game: the best and worst games for the whole desk."""
+    import lab
+    since = time.time() - hours * 3600
+    rows = con.execute("SELECT bot, title, pnl, closed_ts FROM paper_positions WHERE status='closed' "
+                       "AND closed_ts > ? AND (exit_why IS NULL OR exit_why NOT LIKE 'cancelled%%')",
+                       (since,)).fetchall()
+    games = {}
+    for bot, title, pnl, cts in rows:
+        key = lab.matchup_key(title)
+        if not key:
+            continue
+        g = games.setdefault(key, {"name": _matchup_name(title) or key[5:].replace(" | ", " vs "),
+                                   "pnl": 0.0, "n": 0, "won": 0, "bots": set(), "t": cts or 0})
+        g["pnl"] += pnl or 0
+        g["n"] += 1
+        g["won"] += 1 if (pnl or 0) > 0 else 0
+        g["bots"].add(bot)
+        g["t"] = max(g["t"], cts or 0)
+    if not games:
+        return ("<h2>Best and worst games (last 24 hours)</h2><p class='muted'>No finished game bets in the "
+                "last 24 hours yet.</p>")
+    ranked = sorted(games.values(), key=lambda g: g["pnl"], reverse=True)
+
+    def table(items):
+        h = ["<table><tr><th>Game</th><th class='n'>Profit</th><th class='n'>Bets</th><th class='n'>Won</th>"
+             "<th>Bots</th></tr>"]
+        for g in items:
+            h.append("<tr><td><b>%s</b></td><td class='n %s'><b>%s$%.2f</b></td><td class='n'>%d</td>"
+                     "<td class='n'>%d</td><td class='muted'>%s</td></tr>" % (
+                         esc(g["name"]), "pos" if g["pnl"] >= 0 else "neg", "+" if g["pnl"] >= 0 else "-",
+                         abs(g["pnl"]), g["n"], g["won"], esc(", ".join(sorted(g["bots"])))))
+        h.append("</table>")
+        return "".join(h)
+
+    best = [g for g in ranked if g["pnl"] > 0][:5]
+    worst = [g for g in reversed(ranked) if g["pnl"] < 0][:5]
+    out = ["<h2>Best and worst games (last 24 hours)</h2><p class='muted'>Every finished bet, all bots, grouped by "
+           "the game it was on. %d games in all.</p>" % len(ranked)]
+    out.append("<h3>🏆 Best games</h3>" + (table(best) if best else "<p class='muted'>No winning games.</p>"))
+    out.append("<h3>💀 Worst games</h3>" + (table(worst) if worst else "<p class='muted'>No losing games.</p>"))
     return "".join(out)
