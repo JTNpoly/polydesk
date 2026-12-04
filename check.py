@@ -129,6 +129,12 @@ def self_check(cfg, db_connect):
                 "(quick bets sell after 4 h, hold-to-result bets wait up to 2 days)" % (
                     waiting, oldest_h, fresh, len(wrows)))
             lines.append("          Polymarket says: " + ", ".join("%s %d" % kv for kv in sorted(counts.items())))
+            try:
+                odd = json.loads(con.execute("SELECT v FROM status WHERE k='settle_unknown'").fetchone()[0])
+                for slug, raw in list(odd.items())[:3]:
+                    lines.append("          resolved but odd result: %s -> %s" % (slug[:60], raw[:200]))
+            except Exception:
+                pass
         nomark = con.execute("SELECT COUNT(*) FROM paper_positions WHERE status='open' "
                              "AND mark_px IS NULL").fetchone()[0]
         if nomark:

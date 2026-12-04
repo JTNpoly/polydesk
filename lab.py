@@ -1025,6 +1025,7 @@ class Lab:
             (t - gap, t - 3 * 86400, room)).fetchall() if room else []
         rows = list(bets) + list(sigs)
         seen_status = {}
+        unknown = {}
         for r in rows:
             slug = r["slug"]
             value = None
@@ -1047,13 +1048,21 @@ class Lab:
                         if raw is None:
                             raw = find_key(data, "settlement")
                     value = to_price(raw) if raw is not None else None
+                    if value is None and isinstance(raw, str):     # some results come as words
+                        word = raw.strip().upper()
+                        value = 1.0 if word in ("YES", "LONG", "TRUE", "WIN") else \
+                            0.0 if word in ("NO", "SHORT", "FALSE", "LOSE") else None
+                    if value is not None and 0.45 <= value <= 0.55:
+                        value = 0.5   # Polymarket split it 50/50 (game cancelled / void): pays 50c each side
+                    elif value is None or not (value <= 0.02 or value >= 0.98):
+                        unknown[slug] = json.dumps(data, default=str)[:400]
             except Exception as e:
                 log.warning("settlement lookup failed for %s: %s", slug, e)
             # A real result is a clean win (1) or loss (0); anything in between is not final
-            if value is not None and not (value <= 0.02 or value >= 0.98):
+            if value is not None and value != 0.5 and not (value <= 0.02 or value >= 0.98):
                 log.info("result not final yet (%.3f) for %s, will check again", value, slug)
                 value = None
-            if value is not None:
+            if value is not None and value != 0.5:
                 value = 1.0 if value >= 0.98 else 0.0
             self.con.execute("UPDATE markets SET settle=?, last_settle_check=? WHERE slug=?",
                              (value, t, slug))
@@ -1070,6 +1079,8 @@ class Lab:
                     prev[r["slug"]] = [seen_status[r["slug"]], t]
             prev = dict(sorted(prev.items(), key=lambda kv: -kv[1][1])[:60])
             set_status(self.con, settle_seen=json.dumps(prev))
+        if unknown:   # resolved, but the result looked odd: keep it so the self-check can show it to Claude
+            set_status(self.con, settle_unknown=json.dumps(dict(list(unknown.items())[:5])))
 
     # ---- main loop -------------------------------------------------------- #
     def run_forever(self):

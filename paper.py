@@ -641,7 +641,7 @@ class PaperDesk:
                 s = settles.get(pos["slug"])
                 if s is not None:  # market finished: paid $1 per winning contract, $0 otherwise
                     px = s if pos["side"] == "YES" else 1.0 - s
-                    self._close(pos, px, 0.0, "market ended (%s)" % ("won" if px >= 0.5 else "lost"), t)
+                    self._close(pos, px, 0.0, "market ended (%s)" % ("split 50/50: game cancelled or tied" if 0.4 < px < 0.6 else "won" if px >= 0.5 else "lost"), t)
                     continue
                 seen = self.con.execute("SELECT last_seen FROM markets WHERE slug=?", (pos["slug"],)).fetchone()
                 gone_for = t - seen[0] if seen and seen[0] else 0
@@ -759,7 +759,7 @@ class PaperDesk:
             px = pos["settle"] if pos["side"] == "YES" else 1.0 - pos["settle"]
             new_pnl = pos["qty"] * px - pos["cost"]
             self._add_cash(pos["bot"], new_pnl - (pos["pnl"] or 0.0))
-            why = "market ended (%s, result came late)" % ("won" if px >= 0.5 else "lost")
+            why = "market ended (%s, result came late)" % ("split 50/50" if 0.4 < px < 0.6 else "won" if px >= 0.5 else "lost")
             self.con.execute("UPDATE paper_positions SET exit_px=?, exit_fee=0, pnl=?, exit_why=?, mark_px=? "
                              "WHERE id=?", (px, new_pnl, why, px, pos["id"]))
             log.info("PAPER %s late result for %s: %+.2f -> %+.2f", pos["bot"], pos["title"][:50],
