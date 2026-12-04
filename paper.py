@@ -31,8 +31,12 @@ CREATE TABLE IF NOT EXISTS paper_positions (
     mark_px REAL, closed_ts REAL, exit_px REAL, exit_fee REAL, pnl REAL, exit_why TEXT
 );
 CREATE INDEX IF NOT EXISTS pp_status ON paper_positions(status);
+CREATE INDEX IF NOT EXISTS pp_bot ON paper_positions(bot, status);
+CREATE INDEX IF NOT EXISTS pp_slug ON paper_positions(slug);
+CREATE INDEX IF NOT EXISTS pp_closed ON paper_positions(closed_ts);
 CREATE TABLE IF NOT EXISTS paper_equity (ts REAL PRIMARY KEY, equity REAL, cash REAL);
 CREATE TABLE IF NOT EXISTS paper_bot_equity (ts REAL, bot TEXT, equity REAL, start REAL, PRIMARY KEY (ts, bot));
+CREATE INDEX IF NOT EXISTS pbe_bot ON paper_bot_equity(bot, ts);
 CREATE TABLE IF NOT EXISTS paper_orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bot TEXT, slug TEXT, title TEXT, url TEXT, game TEXT, side TEXT,

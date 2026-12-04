@@ -477,6 +477,8 @@ CREATE TABLE IF NOT EXISTS signals (
     bid0 REAL, ask0 REAL, vol_delta REAL, fee_coef REAL
 );
 CREATE INDEX IF NOT EXISTS sig_slug ON signals(slug);
+CREATE INDEX IF NOT EXISTS sig_ts ON signals(ts);
+CREATE INDEX IF NOT EXISTS mk_open ON markets(open, settle);
 CREATE TABLE IF NOT EXISTS marks (
     signal_id INTEGER, horizon INTEGER, bid REAL, ask REAL, ts REAL,
     PRIMARY KEY (signal_id, horizon)
