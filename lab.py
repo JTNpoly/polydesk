@@ -1096,22 +1096,18 @@ class Lab:
                         word = raw.strip().upper()
                         value = 1.0 if word in ("YES", "LONG", "TRUE", "WIN") else \
                             0.0 if word in ("NO", "SHORT", "FALSE", "LOSE") else None
-                    if value is not None and 0.45 <= value <= 0.55:
-                        value = 0.5   # Polymarket split it 50/50 (game cancelled / void): pays 50c each side
-                    elif value is None or not (value <= 0.02 or value >= 0.98):
+                    if value is None:
                         unknown[slug] = json.dumps(data, default=str)[:400]
             except Exception as e:
                 log.warning("settlement lookup failed for %s: %s", slug, e)
-            # A real result is a clean win (1) or loss (0); anything in between is not final
-            if value is not None and value != 0.5 and not (value <= 0.02 or value >= 0.98):
-                log.info("result not final yet (%.3f) for %s, will check again", value, slug)
-                value = None
-            if value is not None and value != 0.5:
-                value = 1.0 if value >= 0.98 else 0.0
+            # Usually 1 (won) or 0 (lost). A RESOLVED market can also settle in between (player didn't play,
+            # fight changed, match abandoned): Polymarket then pays that fair price per contract, so we do too.
+            if value is not None:
+                value = 1.0 if value >= 0.98 else 0.0 if value <= 0.02 else round(value, 4)
             self.con.execute("UPDATE markets SET settle=?, last_settle_check=? WHERE slug=?",
                              (value, t, slug))
             if value is not None:
-                log.info("settled %s at %.0f", slug, value)
+                log.info("settled %s at %.2f", slug, value)
         # For the self-check: what Polymarket says about markets our bets are waiting on
         if bets:
             try:
