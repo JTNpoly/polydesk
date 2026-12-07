@@ -712,6 +712,20 @@ class Lab:
         parsed = {p["slug"]: p for p in plist}
         plist = None
         self.current = parsed
+        tn = now_ts()
+        if tn - getattr(self, "_last_prune", 0) > 1800:   # every 30 min: forget markets that are gone
+            self._last_prune = tn
+            try:
+                for d in (self.hist, self.vol_deltas):
+                    for slug in [k for k in d if k not in parsed]:
+                        del d[slug]
+                gone = self.con.execute("DELETE FROM marks WHERE signal_id IN "
+                                        "(SELECT id FROM signals WHERE ts < ?)", (tn - 45 * 86400,)).rowcount
+                gone += self.con.execute("DELETE FROM signals WHERE ts < ?", (tn - 45 * 86400,)).rowcount
+                self.con.execute("DELETE FROM alerts WHERE ts < ?", (tn - 30 * 86400,))
+                log.info("tidy-up: tracking %d markets in memory, removed %d old diary rows", len(self.hist), gone)
+            except Exception as e:
+                log.info("tidy-up skipped: %s", e)
         try:   # game start times for open bets, for the Bet schedule page
             open_slugs = [r[0] for r in self.con.execute("SELECT DISTINCT slug FROM paper_positions WHERE status='open'")]
             row = self.con.execute("SELECT v FROM status WHERE k='game_starts'").fetchone()
