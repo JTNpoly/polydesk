@@ -183,6 +183,11 @@ def render(con, css, live_js="", esc=str):
                "as more games finish.</p>"))
     out.append("<h3>💀 Worst rules</h3><p class='muted'>Reliable losers are useful too: betting the other side "
                "can be an edge.</p>" + (head + "".join(row(r) for r in worst) + "</table>" if worst else ""))
+    try:
+        import hunches
+        out.insert(5, hunches.render_block(con, esc))
+    except Exception as e:
+        out.append("<p class='muted'>Hunches: error (%s)</p>" % esc(e))
     out.append("</main>" + live_js + "</body></html>")
     html = "".join(out)
     _cache.update(t=time.time(), html=html)
