@@ -1174,13 +1174,28 @@ def trade_result(sig, exit_bid, exit_ask, settle, strategy):
     return profit, entry
 
 
+_SCORE_CACHE = {"t": 0, "rows": None}
+
+
 def scoreboard(con):
-    sigs = {r["id"]: dict(r) for r in con.execute("SELECT * FROM signals")}
+    """Cached for 30 minutes and only the last 7 days: it used to read EVERY signal, mark and finished
+    market (100,000s of rows) on every dashboard load - every 30 seconds - which froze the small server."""
+    if _SCORE_CACHE["rows"] is not None and time.time() - _SCORE_CACHE["t"] < 1800:
+        return _SCORE_CACHE["rows"]
+    rows = _scoreboard(con)
+    _SCORE_CACHE.update(t=time.time(), rows=rows)
+    return rows
+
+
+def _scoreboard(con):
+    since = time.time() - 7 * 86400
+    sigs = {r["id"]: dict(r) for r in con.execute("SELECT * FROM signals WHERE ts > ?", (since,))}
     marks = {}
-    for r in con.execute("SELECT * FROM marks"):
+    for r in con.execute("SELECT m.* FROM marks m JOIN signals s ON s.id = m.signal_id WHERE s.ts > ?", (since,)):
         marks[(r["signal_id"], r["horizon"])] = (r["bid"], r["ask"])
     settles = {r["slug"]: r["settle"] for r in
-               con.execute("SELECT slug, settle FROM markets WHERE settle IS NOT NULL")}
+               con.execute("SELECT DISTINCT m.slug, m.settle FROM markets m JOIN signals s ON s.slug = m.slug "
+                           "WHERE m.settle IS NOT NULL AND s.ts > ?", (since,))}
     labels = {5: "5 min", 60: "1 hour", 1440: "1 day"}
     horizons = [(labels.get(h, "%g min" % h), h) for h in HORIZONS] + [("final result", None)]
     groups = {}
