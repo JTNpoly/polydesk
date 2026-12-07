@@ -34,7 +34,10 @@ CREATE TABLE IF NOT EXISTS espn_games (
 );
 CREATE INDEX IF NOT EXISTS espn_pair ON espn_games(league, start);
 CREATE TABLE IF NOT EXISTS espn_days (league TEXT, day TEXT, fetched REAL, PRIMARY KEY (league, day));
+CREATE TABLE IF NOT EXISTS espn_box (game_id TEXT, team TEXT, yards REAL, PRIMARY KEY (game_id, team));
+CREATE TABLE IF NOT EXISTS espn_flags (k TEXT PRIMARY KEY);
 """
+SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/football/college-football/summary?event=%s"
 EXTRA_COLS = ["home_ml REAL", "away_ml REAL", "odds_ts REAL", "home_loc TEXT", "away_loc TEXT",
               "live_home REAL", "live_away REAL", "status_text TEXT"]
 
@@ -60,7 +63,7 @@ def _moneylines(comp):
         a = (o.get("awayTeamOdds") or {}).get("moneyLine")
         if h is None or a is None:
             ml = o.get("moneyline") or {}
-            pick = lambda side: ((ml.get(side) or {}).get("current") or (ml.get(side) or {}).get("close")
+            pick = lambda side: ((ml.get(side) or {}).get("close") or (ml.get(side) or {}).get("current")
                                  or (ml.get(side) or {}).get("open") or {}).get("odds")
             h, a = pick("home"), pick("away")
         hp, ap = american_to_prob(h), american_to_prob(a)
@@ -88,7 +91,7 @@ def parse_scoreboard(league, data):
                 continue
             st = (ev.get("status") or comp.get("status") or {}).get("type") or {}
             season_type = ((ev.get("season") or {}).get("type"))
-            hp, ap = (None, None) if st.get("completed") else _moneylines(comp)
+            hp, ap = _moneylines(comp)      # for finished games ESPN still shows the closing odds
             out.append({
                 "home_ml": hp, "away_ml": ap,
                 "home_loc": (home.get("team") or {}).get("location") or "",
@@ -123,6 +126,10 @@ class Rematches:
                 self.con.execute("ALTER TABLE espn_games ADD COLUMN " + col)
         self.fetch = fetch or self._get
         self.error = ""
+        if not self.con.execute("SELECT 1 FROM espn_flags WHERE k='refetch_odds'").fetchone():
+            # one time: past college days were saved without closing odds - read them again (slowly)
+            self.con.execute("DELETE FROM espn_days WHERE league IN ('NCAAF','NCAAB','NBA','NHL','NFL')")
+            self.con.execute("INSERT INTO espn_flags VALUES ('refetch_odds')")
         self.calls = 0
 
     HOSTS = ["site.api.espn.com", "site.web.api.espn.com"]   # same data, two doors
@@ -156,13 +163,50 @@ class Rematches:
     def _save(self, games, t):
         for g in games:
             self.con.execute(
-                "INSERT OR REPLACE INTO espn_games (id, league, start, season_type, home, away, home_score, "
+                "INSERT INTO espn_games (id, league, start, season_type, home, away, home_score, "
                 "away_score, done, home_ml, away_ml, odds_ts, home_loc, away_loc, live_home, live_away, status_text) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET start=excluded.start, season_type=excluded.season_type, "
+                "home=excluded.home, away=excluded.away, home_score=excluded.home_score, "
+                "away_score=excluded.away_score, done=excluded.done, "
+                "home_ml=COALESCE(excluded.home_ml, espn_games.home_ml), "
+                "away_ml=COALESCE(excluded.away_ml, espn_games.away_ml), "
+                "odds_ts=COALESCE(excluded.odds_ts, espn_games.odds_ts), home_loc=excluded.home_loc, "
+                "away_loc=excluded.away_loc, live_home=excluded.live_home, live_away=excluded.live_away, "
+                "status_text=excluded.status_text",
                 (g["id"], g["league"], g["start"], g["season_type"], g["home"], g["away"], g["home_score"],
                  g["away_score"], g["done"], g.get("home_ml"), g.get("away_ml"),
                  t if g.get("home_ml") else None, g.get("home_loc"), g.get("away_loc"),
                  g.get("live_home"), g.get("live_away"), g.get("status_text") or ""))
+
+    def _boxes(self, t, n):
+        rows = self.con.execute(
+            "SELECT g.id FROM espn_games g WHERE g.league='NCAAF' AND g.done=1 AND g.start < ? "
+            "AND NOT EXISTS (SELECT 1 FROM espn_box b WHERE b.game_id = g.id) ORDER BY g.start DESC LIMIT ?",
+            (t - 6 * 3600, n)).fetchall()
+        for (gid,) in rows:
+            try:
+                data = self.fetch(SUMMARY % gid.split(":", 1)[1])
+                self.calls += 1
+                saved = 0
+                for tm in ((data or {}).get("boxscore") or {}).get("teams") or []:
+                    name = (tm.get("team") or {}).get("displayName") or ""
+                    yards = None
+                    for st in tm.get("statistics") or []:
+                        if st.get("name") == "totalYards":
+                            try:
+                                yards = float(str(st.get("displayValue")).replace(",", ""))
+                            except (TypeError, ValueError):
+                                yards = None
+                    if name and yards is not None:
+                        self.con.execute("INSERT OR REPLACE INTO espn_box VALUES (?,?,?)", (gid, name, yards))
+                        saved += 1
+                if not saved:    # no box score: remember so we don't ask again
+                    self.con.execute("INSERT OR REPLACE INTO espn_box VALUES (?,?,NULL)", (gid, ""))
+            except Exception as e:
+                self.error = "couldn't read ESPN box score: %s (resting 20 min)" % e
+                self.blocked_until = t + 20 * 60
+                return
 
     def _live(self, league, t):
         """Is a game in this league going on right now (started, not finished)?"""
@@ -203,6 +247,8 @@ class Rematches:
                                         (short, day.isoformat())).fetchone():
                     todo.append((1, sport, league, short, day, extra))
         todo.sort(key=lambda x: (x[0], -x[4].toordinal() if x[0] else x[4].toordinal()))
+        if len(todo) < budget:          # spare calls this scan: a couple of football box scores (for yards)
+            self._boxes(t, min(2, budget - len(todo)))
         for _prio, sport, league, short, day, extra in todo[:budget]:
             try:
                 data = self.fetch(BASE % (sport, league, day.strftime("%Y%m%d"), extra))
