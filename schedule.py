@@ -110,7 +110,7 @@ def render_schedule(con, css, live_js=""):
            "<style>%s td.when{white-space:nowrap;font-weight:600} th.n,td.n{text-align:right} "
            "h3.day{margin:22px 0 6px} .soon{color:#7fd88f}</style></head><body>" % css,
            "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
-           "<a href='/schedule'>Bet schedule</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
+           "<a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>",
            "<h2>Bet schedule</h2>",
            "<p class='muted'>Every open bet (%d), in the order its game happens. Times are Central. "

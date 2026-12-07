@@ -488,6 +488,11 @@ CREATE TABLE IF NOT EXISTS alerts (
     ts REAL, kind TEXT, event TEXT, detail TEXT
 );
 CREATE TABLE IF NOT EXISTS status (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS price_photos (
+    ts REAL, slug TEXT, title TEXT, bid REAL, ask REAL, hours_left REAL, fee_coef REAL
+);
+CREATE INDEX IF NOT EXISTS pp_photo_slug ON price_photos(slug);
+CREATE INDEX IF NOT EXISTS pp_photo_ts ON price_photos(ts);
 CREATE TABLE IF NOT EXISTS links (
     us_slug TEXT, src TEXT, other_id TEXT, other_title TEXT, url TEXT,
     score REAL, bid REAL, ask REAL, updated REAL
@@ -726,6 +731,29 @@ class Lab:
                 log.info("tidy-up: tracking %d markets in memory, removed %d old diary rows", len(self.hist), gone)
             except Exception as e:
                 log.info("tidy-up skipped: %s", e)
+        try:   # Edge Finder: a price photo of each near-term market every 6 hours
+            self._photo_seen = getattr(self, "_photo_seen", {})
+            rows = []
+            for slug, p in parsed.items():
+                if tn - self._photo_seen.get(slug, 0) < 6 * 3600:
+                    continue
+                if not (0.02 < p["mid"] < 0.98) or p["ask"] - p["bid"] > 0.04:
+                    continue
+                when = paper.parse_ts(p.get("game_start")) or paper.parse_ts(p.get("end"))
+                if not when or not (0 < when - tn < 4 * 86400):
+                    continue
+                self._photo_seen[slug] = tn
+                rows.append((tn, slug, self.full_title(slug, p["title"]), p["bid"], p["ask"],
+                             (when - tn) / 3600.0, p.get("fee_coef")))
+            if rows:
+                self.con.executemany("INSERT INTO price_photos VALUES (?,?,?,?,?,?,?)", rows)
+            for slug in [k for k in self._photo_seen if k not in parsed]:
+                del self._photo_seen[slug]
+            if tn - getattr(self, "_last_photo_prune", 0) > 86400:
+                self._last_photo_prune = tn
+                self.con.execute("DELETE FROM price_photos WHERE ts < ?", (tn - 60 * 86400,))
+        except Exception as e:
+            log.info("price photos skipped: %s", e)
         try:   # game start times for open bets, for the Bet schedule page
             open_slugs = [r[0] for r in self.con.execute("SELECT DISTINCT slug FROM paper_positions WHERE status='open'")]
             row = self.con.execute("SELECT v FROM status WHERE k='game_starts'").fetchone()
@@ -1454,7 +1482,7 @@ def render_check(text):
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Self-check - Poly Desk</title>",
            "<style>%s</style></head><body>" % CSS,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav></header><main>",
            "<h2 style='display:flex;gap:12px;align-items:center'>Self-check %s</h2>" % verdict,
            "<p class='muted'>Something look off? Press the button and paste it to Claude.</p>",
@@ -1813,7 +1841,7 @@ def render_prices(cfg, query):
            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
            "<title>Poly Desk - Live prices</title>",
            "<style>%s</style></head><body>" % CSS,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted status'>%s open markets &middot; prices from %s</span>"
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"
@@ -1868,7 +1896,7 @@ def render_dashboard(cfg):
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
                "<title>Poly Desk</title>",
                "<style>%s</style></head><body>" % CSS]
-        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
+        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
         out.append("<span class='muted status'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>"
                    "<span class='muted' id='live' style='margin-left:auto'>live</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
@@ -2081,6 +2109,17 @@ def make_handler(cfg):
                 except Exception as e:
                     log.exception("bot page error")
                     body = ("Bot page error (tell Claude): %s" % esc(e)).encode()
+                finally:
+                    con.close()
+                ctype = "text/html; charset=utf-8"
+            elif self.path.startswith("/edge"):
+                con = db_connect(cfg["db_path"])
+                try:
+                    import edge
+                    body = edge.render(con, CSS, "", esc).encode("utf-8")
+                except Exception as e:
+                    log.exception("edge page error")
+                    body = ("Edge Finder error (tell Claude): %s" % esc(e)).encode()
                 finally:
                     con.close()
                 ctype = "text/html; charset=utf-8"

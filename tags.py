@@ -76,6 +76,8 @@ def tag_of(title, slug=""):
     key = (title or "", slug or "")
     if key in _cache:
         return _cache[key]
+    if len(_cache) > 20000:      # don't let the label memory grow forever
+        _cache.clear()
     low = (title or "").lower()
     found = None
     slug_words = (slug or "").lower().split("-")

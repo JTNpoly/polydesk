@@ -236,7 +236,7 @@ def render_pnl(con, css, show_all=False, live_js=""):
            "<title>Poly Desk - P&amp;L</title>",
            "<style>%s .chartbox{padding:14px;margin:8px 0 18px} th.n{text-align:right}</style>"
            "</head><body>" % css,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"]
     out.append("<div class='chips' style='margin-top:12px'><a class='chip%s' href='/pnl'>Running bots</a>"
@@ -398,7 +398,7 @@ def render_bot(con, css, name, luck_meter, switch_button, live_js=""):
            "<title>%s - Poly Desk</title>" % esc(name),
            "<style>%s .chartbox{padding:14px;margin:8px 0 18px} "
            "th.n{text-align:right}</style></head><body>" % css,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"]
     out.append("<h2 style='display:flex;align-items:center;gap:10px'>%s %s %s</h2>" % (
