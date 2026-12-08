@@ -633,6 +633,25 @@ class Lab:
             return "%s - %s" % (ev, title)
         return title
 
+    def _memory_guard(self):
+        """If the robot ever grows too big, restart it cleanly (the service brings it back in 10 seconds)
+        instead of letting it fill the server's memory and freeze everything, website included."""
+        try:
+            with open("/proc/self/status") as f:
+                rss_mb = next(int(line.split()[1]) for line in f if line.startswith("VmRSS")) / 1024.0
+        except Exception:
+            return
+        limit = self.cfg.get("memory_limit_mb", 1100)
+        set_status(self.con, memory_mb="%.0f" % rss_mb)
+        if rss_mb > limit:
+            log.warning("memory guard: robot using %.0f MB (limit %d MB), restarting cleanly", rss_mb, limit)
+            try:
+                set_status(self.con, last_memory_restart=str(time.time()))
+                self.con.commit()
+            except Exception:
+                pass
+            os._exit(3)
+
     def game_of(self, slug):
         """Which game/event a market belongs to, so bots don't pile onto one game.
         The teams in the title come first: a game's winner, spread, total and player-prop markets
@@ -717,6 +736,7 @@ class Lab:
         parsed = {p["slug"]: p for p in plist}
         plist = None
         self.current = parsed
+        self._memory_guard()
         tn = now_ts()
         if tn - getattr(self, "_last_prune", 0) > 1800:   # every 30 min: forget markets that are gone
             self._last_prune = tn

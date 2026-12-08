@@ -50,9 +50,23 @@ def _sport(title, slug):
     return t[0] if t else "Other"
 
 
+class _Bets:
+    """Keeps only the first chance per market per rule (all that scoring needs), so memory stays small."""
+
+    def __init__(self):
+        self.by_rule = defaultdict(dict)
+
+    def append(self, item):
+        names, slug, ts, price, won, coef = item
+        for n in names:
+            cur = self.by_rule[n].get(slug)
+            if cur is None or ts < cur[0]:
+                self.by_rule[n][slug] = (ts, price, won, coef)
+
+
 def collect(con, days=21):
-    """Returns a list of candidate bets: (rule names, slug, ts, price, won, coef)."""
-    bets = []
+    """Returns the first chance per market per rule, grouped by rule."""
+    bets = _Bets()
     since = time.time() - days * 86400
     sports = {}
 
@@ -66,7 +80,7 @@ def collect(con, days=21):
         "SELECT s.ts, s.slug, s.title, s.direction, s.move_cents, s.bid0, s.ask0, s.fee_coef, m.settle "
         "FROM signals s JOIN markets m ON m.slug = s.slug "
         "WHERE s.ts > ? AND m.settle IS NOT NULL AND (m.settle <= 0.02 OR m.settle >= 0.98) "
-        "AND s.bid0 > 0 AND s.ask0 < 1 AND s.ask0 - s.bid0 <= 0.06", (since,)).fetchall()
+        "AND s.bid0 > 0 AND s.ask0 < 1 AND s.ask0 - s.bid0 <= 0.06", (since,))
     for i, (ts, slug, title, direction, move, bid, ask, coef, settle) in enumerate(rows):
         if i % 500 == 0:
             time.sleep(0.01)          # let the website and the bots take turns while this runs
@@ -92,7 +106,7 @@ def collect(con, days=21):
             "SELECT p.ts, p.slug, p.title, p.bid, p.ask, p.hours_left, p.fee_coef, m.settle "
             "FROM price_photos p JOIN markets m ON m.slug = p.slug "
             "WHERE p.ts > ? AND m.settle IS NOT NULL AND (m.settle <= 0.02 OR m.settle >= 0.98)",
-            (since,)).fetchall()
+            (since,))
     except Exception:
         rows = []
     for i, (ts, slug, title, bid, ask, hours, coef, settle) in enumerate(rows):
@@ -117,12 +131,8 @@ def collect(con, days=21):
 
 
 def score(bets):
-    """Group by rule (one bet per market per rule), split old 70% / new 30%."""
-    by_rule = defaultdict(dict)       # rule -> slug -> (ts, price, won, coef): first chance only
-    for names, slug, ts, price, won, coef in bets:
-        for n in names:
-            if slug not in by_rule[n] or ts < by_rule[n][slug][0]:
-                by_rule[n][slug] = (ts, price, won, coef)
+    """One bet per market per rule, split old 70% / new 30%."""
+    by_rule = bets.by_rule
     out = []
     for rule, markets in by_rule.items():
         items = sorted(markets.values())

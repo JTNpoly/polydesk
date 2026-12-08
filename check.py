@@ -240,6 +240,16 @@ def self_check(cfg, db_connect):
         except Exception:
             add("warn", "New ESPN bots", "no report yet (wait one scan after a restart)")
 
+        try:
+            mb = con.execute("SELECT v FROM status WHERE k='memory_mb'").fetchone()
+            lr = con.execute("SELECT v FROM status WHERE k='last_memory_restart'").fetchone()
+            ago = (now - float(lr[0])) / 3600 if lr and lr[0] else None
+            add("warn" if ago is not None and ago < 24 else "ok", "Memory",
+                "robot using %s MB%s" % (mb[0] if mb else "?",
+                                         "; restarted itself %.1f h ago for using too much" % ago if ago is not None and ago < 24 else ""))
+        except Exception:
+            pass
+
         # 7. Phone alerts
         add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",
             "on" if cfg.get("ntfy_topic") else "not set up")
