@@ -196,8 +196,6 @@ def _table(tests, esc):
 
 
 def render_block(con, esc=str):
-    if time.time() - _cache["t"] < 1800 and _cache["html"]:
-        return _cache["html"]
     out = []
     try:
         tests, n_games, n_odds, n_box = cfb_tests(con)

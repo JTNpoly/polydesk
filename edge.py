@@ -11,13 +11,15 @@ and see how it would have done. Rules are checked on the older 70% of the data (
 again on the newest 30% ("checked"): a real edge should hold up in both.
 """
 import math
+import sqlite3
+import threading
 import time
 from collections import defaultdict
 
 import tags
 
 STAKE = 10.0
-_cache = {"t": 0, "html": ""}
+_cache = {"t": 0, "html": "", "busy": False}
 
 PRICE_BUCKETS = [(0.02, 0.10, "2-10c"), (0.10, 0.25, "10-25c"), (0.25, 0.40, "25-40c"), (0.40, 0.60, "40-60c"),
                  (0.60, 0.75, "60-75c"), (0.75, 0.90, "75-90c"), (0.90, 0.98, "90-98c")]
@@ -48,16 +50,26 @@ def _sport(title, slug):
     return t[0] if t else "Other"
 
 
-def collect(con):
+def collect(con, days=21):
     """Returns a list of candidate bets: (rule names, slug, ts, price, won, coef)."""
     bets = []
+    since = time.time() - days * 86400
+    sports = {}
+
+    def _sport(title, slug):          # one label per market (not per row): much faster
+        if slug not in sports:
+            t = tags.tag_of(title or "", slug or "")
+            sports[slug] = t[0] if t else "Other"
+        return sports[slug]
     # 1. price moves: follow the move or fade it
     rows = con.execute(
         "SELECT s.ts, s.slug, s.title, s.direction, s.move_cents, s.bid0, s.ask0, s.fee_coef, m.settle "
         "FROM signals s JOIN markets m ON m.slug = s.slug "
-        "WHERE m.settle IS NOT NULL AND (m.settle <= 0.02 OR m.settle >= 0.98) "
-        "AND s.bid0 > 0 AND s.ask0 < 1 AND s.ask0 - s.bid0 <= 0.06").fetchall()
-    for ts, slug, title, direction, move, bid, ask, coef, settle in rows:
+        "WHERE s.ts > ? AND m.settle IS NOT NULL AND (m.settle <= 0.02 OR m.settle >= 0.98) "
+        "AND s.bid0 > 0 AND s.ask0 < 1 AND s.ask0 - s.bid0 <= 0.06", (since,)).fetchall()
+    for i, (ts, slug, title, direction, move, bid, ask, coef, settle) in enumerate(rows):
+        if i % 500 == 0:
+            time.sleep(0.01)          # let the website and the bots take turns while this runs
         sport = _sport(title, slug)
         yes_won = settle >= 0.98
         mb = _bucket(abs(move or 0), MOVE_BUCKETS)
@@ -79,10 +91,13 @@ def collect(con):
         rows = con.execute(
             "SELECT p.ts, p.slug, p.title, p.bid, p.ask, p.hours_left, p.fee_coef, m.settle "
             "FROM price_photos p JOIN markets m ON m.slug = p.slug "
-            "WHERE m.settle IS NOT NULL AND (m.settle <= 0.02 OR m.settle >= 0.98)").fetchall()
+            "WHERE p.ts > ? AND m.settle IS NOT NULL AND (m.settle <= 0.02 OR m.settle >= 0.98)",
+            (since,)).fetchall()
     except Exception:
         rows = []
-    for ts, slug, title, bid, ask, hours, coef, settle in rows:
+    for i, (ts, slug, title, bid, ask, hours, coef, settle) in enumerate(rows):
+        if i % 500 == 0:
+            time.sleep(0.01)
         sport = _sport(title, slug)
         yes_won = settle >= 0.98
         hb = _bucket(hours if hours is not None else 1e9, HOURS_BUCKETS) if hours is not None else None
@@ -139,9 +154,8 @@ def verdict(r):
     return "muted", "could be luck"
 
 
-def render(con, css, live_js="", esc=str):
-    if time.time() - _cache["t"] < 1800 and _cache["html"]:
-        return _cache["html"]
+def build(con, css, esc=str):
+    """Heavy: run in the background only."""
     t0 = time.time()
     try:
         n_moves = con.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
@@ -188,7 +202,37 @@ def render(con, css, live_js="", esc=str):
         out.insert(5, hunches.render_block(con, esc))
     except Exception as e:
         out.append("<p class='muted'>Hunches: error (%s)</p>" % esc(e))
-    out.append("</main>" + live_js + "</body></html>")
-    html = "".join(out)
-    _cache.update(t=time.time(), html=html)
-    return html
+    out.append("</main>")
+    return "".join(out)
+
+
+def _worker(db_path, css, esc):
+    try:
+        con = sqlite3.connect(db_path, timeout=30)
+        con.execute("PRAGMA journal_mode=WAL")
+        try:
+            html = build(con, css, esc)
+        finally:
+            con.close()
+        _cache.update(t=time.time(), html=html)
+    except Exception as e:
+        _cache.update(t=time.time(), html="<p class='muted'>Edge Finder error (tell Claude): %s</p>" % esc(e))
+    finally:
+        _cache["busy"] = False
+
+
+def render(con, css, live_js="", esc=str, db_path=None):
+    """Instant: shows the last result; refreshes it in the background at most once an hour."""
+    stale = time.time() - _cache["t"] > 3600 or not _cache["html"]
+    if stale and not _cache["busy"] and db_path:
+        _cache["busy"] = True
+        threading.Thread(target=_worker, args=(db_path, css, esc), daemon=True).start()
+    body = _cache["html"] or ("<!doctype html><html><head><meta charset='utf-8'><style>%s</style></head><body>"
+                              "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/edge'>Edge Finder</a>"
+                              "</nav></header><main><h2>Edge Finder</h2><p>Crunching the numbers in the background. "
+                              "This takes a few minutes after a restart: come back and refresh in 5 minutes. "
+                              "The rest of the site keeps working meanwhile.</p></main>" % css)
+    note = ("<p class='muted' style='margin:8px 0'>Updated %d min ago%s.</p>" % (
+        (time.time() - _cache["t"]) / 60, " (a fresh update is being worked on)" if _cache["busy"] else "")
+        if _cache["html"] else "")
+    return body.replace("<h2>Edge Finder</h2>", "<h2>Edge Finder</h2>" + note, 1) + "</body></html>"

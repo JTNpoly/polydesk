@@ -2127,7 +2127,7 @@ def make_handler(cfg):
                 con = db_connect(cfg["db_path"])
                 try:
                     import edge
-                    body = edge.render(con, CSS, "", esc).encode("utf-8")
+                    body = edge.render(con, CSS, "", esc, db_path=cfg["db_path"]).encode("utf-8")
                 except Exception as e:
                     log.exception("edge page error")
                     body = ("Edge Finder error (tell Claude): %s" % esc(e)).encode()
