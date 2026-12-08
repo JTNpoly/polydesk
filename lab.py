@@ -811,6 +811,10 @@ class Lab:
                     for _bot, _info in pinfo.items():
                         self.paper.pick_bets(_bot, pfound, _info, parsed, t0, self.full_title, self.market_url,
                                              self.game_of)
+                    labels = {m[3] for m in pfound}
+                    set_status(self.con, picks=json.dumps({
+                        b: {"spots": len(pinfo.get(b, {})), "matched": len(set(pinfo.get(b, {})) & labels)}
+                        for b in ("CFB Dog Bot", "CBB Home Value Bot", "Injury News Bot", "Fade the Public Bot")}))
                 except Exception as e:
                     log.warning("new ESPN bots problem: %s", e)
                 rs = self.revenge.status(t0)

@@ -178,7 +178,8 @@ def self_check(cfg, db_connect):
         esports = _re.compile(r"ebasketball|efootball|ehockey|esoccer|ebattles|esports|nba ?2k|madden|"
                               r"\(\w{3,}\) vs\.? [^()\-]+\(\w{3,}\)", _re.I)
         game_bots = ("Sharp Picker", "Sharp Picker Lite", "Steam Chaser", "ESPN Odds Picker", "Revenge Bot",
-                     "Rise Holder", "Dip Holder")
+                     "Rise Holder", "Dip Holder", "CFB Dog Bot", "CBB Home Value Bot", "Injury News Bot",
+                     "Fade the Public Bot")
         for bot, title, px, mark, ots, end_date, status in rows:
             why = None
             if esports.search(title or ""):
@@ -229,6 +230,15 @@ def self_check(cfg, db_connect):
                                                        rv.get("matched", 0)))
                 add("ok", "ESPN Odds Picker", "%d upcoming games with fresh ESPN odds, %d Polymarket markets matched" % (
                     rv.get("odds_games", 0), rv.get("odds_matched", 0)))
+        try:
+            pk = json.loads(con.execute("SELECT v FROM status WHERE k='picks'").fetchone()[0])
+            bets = dict(con.execute("SELECT bot, COUNT(*) FROM paper_positions WHERE opened_ts > ? GROUP BY bot",
+                                    (now - 86400,)).fetchall())
+            add("ok", "New ESPN bots", "; ".join(
+                "%s: %d spots now, %d on Polymarket, %d bets last day" % (b, v["spots"], v["matched"], bets.get(b, 0))
+                for b, v in pk.items()))
+        except Exception:
+            add("warn", "New ESPN bots", "no report yet (wait one scan after a restart)")
 
         # 7. Phone alerts
         add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",
