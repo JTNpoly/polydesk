@@ -30,7 +30,11 @@
     "Revenge Bot",
     "Rise Holder",
     "Dip Holder",
-    "ESPN Odds Picker"
+    "ESPN Odds Picker",
+    "CFB Dog Bot",
+    "CBB Home Value Bot",
+    "Injury News Bot",
+    "Fade the Public Bot"
   ],
   "paper_max_open_per_bot": 37,
   "espn_min_edge_cents": 2,

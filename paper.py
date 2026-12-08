@@ -98,6 +98,15 @@ BOTS = {
     "ESPN Odds Picker": "NBA, NHL, NFL and college games: takes ESPN's free sportsbook odds (DraftKings), removes the "
                         "bookmaker's cut to get each team's fair chance, and buys when Polymarket sells a team 2c+ "
                         "cheaper (after the fee). Holds until the result.",
+    "CFB Dog Bot": "Jack's hunch: college football underdogs at +300 or shorter whose offense is top 25 and defense "
+                   "top 50 (points per game, this season). Backs the dog on Polymarket at 20-55c. Holds to the result.",
+    "CBB Home Value Bot": "College basketball: the home team is rated better (homemade KenPom-style margin rating, home "
+                          "court taken out) but the sportsbooks make it an underdog or coin flip. Backs the home team. "
+                          "Holds to the result.",
+    "Injury News Bot": "When ESPN's sportsbook line moves a team 5+ points within 8 hours of the game (usually injury or "
+                       "lineup news), backs that team on Polymarket if its price is still 3c+ behind. Holds to the result.",
+    "Fade the Public Bot": "Within 8 hours of a game, if Polymarket prices the favorite 5c+ above the sportsbooks' fair "
+                           "chance (the crowd piled on), backs the other side. Holds to the result.",
     "Store Bot": "Acts like the store, not the shopper. Sports, busy-ish market (100+ traded), not live, gap between buyers and "
                  "sellers 3c+: offers to buy 1c above the best buyer and waits. If a seller takes it, it offers "
                  "to sell 2c higher. No fee on waiting offers. Gives up on an offer after 30 min; sells at a "
@@ -115,7 +124,8 @@ RULES_CHANGED = {
 
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
                "Whale Follower", "Consistency Checker", "Steam Chaser", "Deadline Decay", "Revenge Bot",
-               "Rise Holder", "Dip Holder", "ESPN Odds Picker")
+               "Rise Holder", "Dip Holder", "ESPN Odds Picker",
+               "CFB Dog Bot", "CBB Home Value Bot", "Injury News Bot", "Fade the Public Bot")
 
 # "more than 221.5", "at least 3", "above 90,000": the number in a ladder question
 LADDER_RE = re.compile(r"\b(more than|at least|above|greater than|higher than)\s+\$?([0-9][0-9,]*(?:\.[0-9]+)?)", re.I)
@@ -877,6 +887,32 @@ class PaperDesk:
             if self.buy(bot, p, side, None, why, t, full_title(slug, p.get("title") or ""), market_url(slug), gm):
                 bought += 1
                 done_games.add(game)
+
+    # ---- CFB Dog / CBB Home Value / Injury News / Fade the Public ------------- #
+    def pick_bets(self, bot, matches, info, current, t, full_title, market_url, game_of):
+        """info: game_label -> {"team", "max_px", "min_px", "why"}: back that team if the price is right."""
+        if bot not in self.enabled or not info:
+            return
+        bought, done = 0, set()
+        for m in matches:
+            slug, team, label = m[0], m[1], m[3]
+            r = info.get(label)
+            p = current.get(slug)
+            if not r or not p or label in done:
+                continue
+            side = "YES" if team == r["team"] else "NO"
+            px = p["ask"] if side == "YES" else 1.0 - p["bid"]
+            if not (r.get("min_px", 0.10) <= px <= r["max_px"]):
+                continue
+            if bought >= 3 or self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 37):
+                break
+            gm = game_of(slug) if game_of else None
+            if gm and self.game_count(bot, gm) >= 1:
+                continue
+            why = "%s; Polymarket %s %.0fc" % (r["why"], side, px * 100)
+            if self.buy(bot, p, side, None, why, t, full_title(slug, p.get("title") or ""), market_url(slug), gm):
+                bought += 1
+                done.add(label)
 
     # ---- Bundle Bot ---------------------------------------------------------- #
     def _cost_for_qty(self, slug, qty, coef):

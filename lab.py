@@ -799,6 +799,20 @@ class Lab:
                 ofound = self.odds_matcher.match(parsed, self.full_title, t0) if odds else []
                 self.paper.odds_bets("ESPN Odds Picker", ofound, parsed, t0, self.full_title, self.market_url,
                                      self.game_of, self.cfg.get("espn_min_edge_cents", 3))
+                try:   # CFB Dog, CBB Home Value, Injury News, Fade the Public
+                    if not hasattr(self, "picks"):
+                        import picks as _picks
+                        import sharp as _sharp
+                        self.picks = _picks.Picks(self.con, self.revenge, self.cfg)
+                        self.picks_matcher = _sharp.SharpOdds(self.cfg, HERE)
+                    pgames, pinfo = self.picks.select(t0)
+                    self.picks_matcher.games = pgames
+                    pfound = self.picks_matcher.match(parsed, self.full_title, t0) if pgames else []
+                    for _bot, _info in pinfo.items():
+                        self.paper.pick_bets(_bot, pfound, _info, parsed, t0, self.full_title, self.market_url,
+                                             self.game_of)
+                except Exception as e:
+                    log.warning("new ESPN bots problem: %s", e)
                 rs = self.revenge.status(t0)
                 rs.update({"rematches": len(games), "matched": len(found), "odds_games": len(odds),
                            "odds_matched": len(ofound)})
