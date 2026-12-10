@@ -737,6 +737,13 @@ class Lab:
         plist = None
         self.current = parsed
         self._memory_guard()
+        if now_ts() - getattr(self, "_last_real_check", 0) > 1800:   # real account: read-only check, 2x/hour
+            self._last_real_check = now_ts()
+            try:
+                import real as _real
+                set_status(self.con, real_account=json.dumps(_real.check_account(), default=str)[:4000])
+            except Exception as e:
+                log.info("real account check skipped: %s", e)
         tn = now_ts()
         if tn - getattr(self, "_last_prune", 0) > 1800:   # every 30 min: forget markets that are gone
             self._last_prune = tn

@@ -250,6 +250,17 @@ def self_check(cfg, db_connect):
         except Exception:
             pass
 
+        try:
+            ra = json.loads(con.execute("SELECT v FROM status WHERE k='real_account'").fetchone()[0])
+            if ra.get("connected"):
+                add("ok", "Real Polymarket account", "connected, %s; %s; raw: %s" % (
+                    "cash $%.2f" % ra["cash"] if ra.get("cash") is not None else "cash not found yet",
+                    ra.get("why", ""), json.dumps(ra.get("balances"))[:300]))
+            else:
+                add("warn", "Real Polymarket account", "not connected: %s" % ra.get("why", "?"))
+        except Exception:
+            add("warn", "Real Polymarket account", "no check yet (wait one scan)")
+
         # 7. Phone alerts
         add("ok" if cfg.get("ntfy_topic") else "warn", "Phone alerts",
             "on" if cfg.get("ntfy_topic") else "not set up")
