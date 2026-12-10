@@ -101,7 +101,7 @@ def check_account():
 #   mode "practice": ask Polymarket to PREVIEW each order (checks it, nothing is bought)
 #   mode "live":     really place the order (only after the user flips the Dashboard switch)
 #   mode "off":      do nothing
-# Rules (the user's): $2.50 per bet, bots Rise Holder + Consistency Checker + Copycat, max 6 open real bets, stop for good if the account
+# Rules (the user's): $2.50 per bet, bots Rise Holder + Consistency Checker + Copycat, max 15 open real bets, stop for good if the account
 # falls to half of where it started, stop for the day after losing 15% in a day.
 # Prices: Polymarket US price.value is ALWAYS the YES ("long") price, even when buying NO.
 # --------------------------------------------------------------------------------------------- #
@@ -193,8 +193,9 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                        (slug, md)).fetchone():
             return                                            # already bet this market
         n_open = len(open_real(con)) if md == "live" else 0
-        if n_open >= cfg.get("real_max_open", 6):
-            _log(con, md, slug, title, side, 0, 0, 0, "skipped", None, "already 6 real bets open", bot=bot)
+        if n_open >= cfg.get("real_max_open", 15):
+            _log(con, md, slug, title, side, 0, 0, 0, "skipped", None,
+                 "already %d real bets open" % cfg.get("real_max_open", 15), bot=bot)
             return
         client = _client()
         try:
@@ -284,7 +285,7 @@ def dashboard_card(con, token, esc):
         if not token or m == md:
             return ""
         confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder, Consistency Checker and Copycat, $2.50 per bet, "
-                   "max 6 open, stops at half the account.')\"" if m == "live" else "")
+                   "max 15 open, stops at half the account.')\"" if m == "live" else "")
         return ("<form method='post' action='/realmode' style='display:inline;margin-right:6px'>"
                 "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
                 "<button class='sw %s'%s>%s</button></form>" % (m, token, "on" if m != "off" else "off", confirm, label))
@@ -293,7 +294,7 @@ def dashboard_card(con, token, esc):
            "<div class='k'>Real money: Rise Holder, Consistency Checker, Copycat · $2.50 per bet</div>",
            "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
                                                                  "off": "OFF"}.get(md, md)),
-           "<div class='muted' style='font-size:13px'>Account: %s · open real bets: %d/6%s</div>" % (
+           "<div class='muted' style='font-size:13px'>Account: %s · open real bets: %d/15%s</div>" % (
                ("$%.2f cash" % ra["cash"]) if ra.get("cash") is not None else (ra.get("why") or "not checked yet"),
                n_open, " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
            "<div style='margin:8px 0'>%s%s%s</div>" % (btn("practice", "Practice"), btn("live", "&#9888; Go LIVE"),
