@@ -553,6 +553,8 @@ class Lab:
         self.paper = paper.PaperDesk(self.con, cfg)
         self.debug_raw = {}
         self.paper.book_fn = self.book_levels
+        import real as _real
+        self.paper.on_buy = lambda bot, p, side, title: _real.on_paper_buy(self.con, self.cfg, bot, p, side, title)
         self.event_titles = {}  # market slug -> its event's title
         self.event_slugs = {}   # market slug -> its event's slug (for links)
         self.samples = []       # a few raw markets with short names, for /debug
@@ -1659,6 +1661,11 @@ def luck_meter(con, bot):
 
 def render_wallet(con):
     out = []
+    try:
+        import real as _real
+        out.append(_real.dashboard_card(con, SWITCH_TOKEN["v"], esc))
+    except Exception as e:
+        out.append("<p class='muted'>Real money box error (tell Claude): %s</p>" % esc(e))
     start = con.execute("SELECT v FROM paper_wallet WHERE k='start'").fetchone()
     if not start:
         return "<h2>Pretend wallet</h2><p class='muted'>Starting up...</p>"
@@ -2093,12 +2100,33 @@ def make_handler(cfg):
                 self.send_header("WWW-Authenticate", 'Basic realm="Poly Desk"')
                 self.end_headers()
                 return
-            if not self.path.startswith("/switch"):
+            if not (self.path.startswith("/switch") or self.path.startswith("/realmode")):
                 self.send_response(404)
                 self.end_headers()
                 return
             n = min(int(self.headers.get("Content-Length") or 0), 4096)
             form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+            if self.path.startswith("/realmode"):     # Practice / Live / Off for real money
+                m = (form.get("m") or [""])[0]
+                origin = self.headers.get("Origin") or ""
+                host = self.headers.get("Host") or ""
+                if (not hmac.compare_digest((form.get("t") or [""])[0], SWITCH_TOKEN["v"])
+                        or m not in ("practice", "live", "off") or (origin and origin.split("//", 1)[-1] != host)):
+                    self.send_response(403)
+                    self.end_headers()
+                    self.wfile.write(b"Not allowed")
+                    return
+                con = db_connect(cfg["db_path"])
+                try:
+                    set_status(con, real_mode=m)
+                    con.commit()
+                finally:
+                    con.close()
+                log.info("dashboard: real money mode -> %s", m.upper())
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.end_headers()
+                return
             bot = (form.get("bot") or [""])[0]
             on = (form.get("on") or ["0"])[0] == "1"
             back = (form.get("back") or ["/"])[0]

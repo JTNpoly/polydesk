@@ -94,3 +94,222 @@ def check_account():
         except Exception:
             pass
     return out
+
+
+# --------------------------------------------------------------------------------------------- #
+# Step 2: mirror Rise Holder with real money.
+#   mode "practice": ask Polymarket to PREVIEW each order (checks it, nothing is bought)
+#   mode "live":     really place the order (only after the user flips the Dashboard switch)
+#   mode "off":      do nothing
+# Rules (the user's): $2.50 per bet, bots Rise Holder + Consistency Checker + Copycat, max 6 open real bets, stop for good if the account
+# falls to half of where it started, stop for the day after losing 15% in a day.
+# Prices: Polymarket US price.value is ALWAYS the YES ("long") price, even when buying NO.
+# --------------------------------------------------------------------------------------------- #
+REAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS real_orders (
+    id INTEGER PRIMARY KEY, ts REAL, mode TEXT, bot TEXT, slug TEXT, title TEXT, side TEXT,
+    qty REAL, price REAL, cost REAL, status TEXT, order_id TEXT, note TEXT
+);
+"""
+REAL_BOTS_DEFAULT = ("Rise Holder", "Consistency Checker", "Copycat")
+_TABLE_READY = {"v": False}
+
+
+def _status(con, k, default=None):
+    row = con.execute("SELECT v FROM status WHERE k=?", (k,)).fetchone()
+    return row[0] if row and row[0] is not None else default
+
+
+def _set(con, **kv):
+    for k, v in kv.items():
+        con.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (k, v))
+
+
+def mode(con):
+    return _status(con, "real_mode", "practice")
+
+
+def state(con):
+    try:
+        return json.loads(_status(con, "real_state", "{}"))
+    except Exception:
+        return {}
+
+
+def open_real(con):
+    """Real bets whose Rise Holder twin is still open (the game isn't over yet)."""
+    return con.execute(
+        "SELECT r.* FROM real_orders r WHERE r.mode='live' AND r.status='filled' AND EXISTS ("
+        "SELECT 1 FROM paper_positions p WHERE p.bot=r.bot AND p.slug=r.slug AND p.status='open')").fetchall()
+
+
+def _client():
+    key = _load_key()
+    if not key:
+        raise RuntimeError("no key saved on the server")
+    from polymarket_us import PolymarketUS
+    return PolymarketUS(key_id=key[0], secret_key=key[1])
+
+
+def _cash(client):
+    data = _as_dict(_find(client, "account", "balances")())
+    bals = data.get("balances") if isinstance(data, dict) else None
+    b = bals[0] if isinstance(bals, list) and bals and isinstance(bals[0], dict) else {}
+    for k in ("currentBalance", "balance", "cash", "buyingPower", "availableBalance"):
+        v = b.get(k)
+        if isinstance(v, dict):
+            v = v.get("value")
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            continue
+    raise RuntimeError("couldn't read cash from balances: %s" % str(data)[:200])
+
+
+def _log(con, md, slug, title, side, qty, px, cost, status, oid, note, bot=""):
+    con.execute("INSERT INTO real_orders(ts, mode, bot, slug, title, side, qty, price, cost, status, order_id, note) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (time.time(), md, bot, slug, (title or "")[:200], side, qty, px, cost, status, oid,
+                 (note or "")[:500]))
+    log.info("REAL %s %s %s x%.0f @ %.2f: %s %s", md, side, slug, qty or 0, px or 0, status, (note or "")[:120])
+
+
+def on_paper_buy(con, cfg, bot, p, side, title):
+    """Called right after a paper bet. Never raises (a problem here must not stop the bots)."""
+    if bot not in cfg.get("real_bots", REAL_BOTS_DEFAULT):
+        return
+    md = mode(con)
+    if md not in ("practice", "live"):
+        return
+    try:
+        if not _TABLE_READY["v"]:
+            con.execute(REAL_SCHEMA.strip().rstrip(";"))
+            _TABLE_READY["v"] = True
+        st = state(con)
+        if st.get("stopped"):
+            return
+        slug = p["slug"]
+        if con.execute("SELECT 1 FROM real_orders WHERE slug=? AND mode=? AND status IN ('filled','previewed')",
+                       (slug, md)).fetchone():
+            return                                            # already bet this market
+        n_open = len(open_real(con)) if md == "live" else 0
+        if n_open >= cfg.get("real_max_open", 6):
+            _log(con, md, slug, title, side, 0, 0, 0, "skipped", None, "already 6 real bets open", bot=bot)
+            return
+        client = _client()
+        try:
+            cash = _cash(client)
+            open_value = sum(r["cost"] or 0 for r in open_real(con))
+            value = cash + open_value
+            today = time.strftime("%Y-%m-%d")
+            if md == "live":
+                if not st.get("start_value"):
+                    st["start_value"] = value                 # where the real account started
+                if st.get("day") != today:
+                    st["day"], st["day_start"] = today, value
+                if value <= st["start_value"] * cfg.get("real_stop_fraction", 0.5):
+                    st["stopped"] = True
+                    _set(con, real_state=json.dumps(st), real_mode="off")
+                    _log(con, md, slug, title, side, 0, 0, 0, "STOPPED", None,
+                         "account fell to half of $%.2f: real betting turned OFF for good" % st["start_value"],
+                         bot=bot)
+                    return
+                if value < st["day_start"] * (1 - cfg.get("real_daily_stop", 0.15)):
+                    _set(con, real_state=json.dumps(st))
+                    _log(con, md, slug, title, side, 0, 0, 0, "skipped", None, "down 15% today: resting until tomorrow", bot=bot)
+                    return
+                _set(con, real_state=json.dumps(st))
+            stake = cfg.get("real_stake_dollars", 2.50)          # Jack's rule: $2.50 per bet
+            # what we pay per contract on our side, with 1c of room so the order can fill
+            pay = min(0.99, (p["ask"] if side == "YES" else 1 - p["bid"]) + 0.01)
+            qty = int(stake // pay)
+            if qty < 1 or qty * pay > cash:
+                _log(con, md, slug, title, side, 0, pay, 0, "skipped", None,
+                     "not enough cash for one contract (cash $%.2f)" % cash, bot=bot)
+                return
+            yes_price = pay if side == "YES" else 1 - pay   # Polymarket US always wants the YES price
+            body = {"marketSlug": slug,
+                    "intent": "ORDER_INTENT_BUY_LONG" if side == "YES" else "ORDER_INTENT_BUY_SHORT",
+                    "type": "ORDER_TYPE_LIMIT",
+                    "price": {"value": "%.2f" % yes_price, "currency": "USD"},
+                    "quantity": qty,
+                    "tif": "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL"}
+            if md == "practice":
+                prev = _find(client, "orders", "preview")
+                res = _as_dict(prev(body)) if prev else {"note": "no preview call in this SDK version"}
+                _log(con, md, slug, title, side, qty, pay, qty * pay, "previewed", None,
+                     json.dumps(res, default=str)[:400], bot=bot)
+            else:
+                res = _as_dict(client.orders.create(body))
+                oid = str(res.get("id") or res.get("orderId") or "")
+                state_ = str(res.get("state") or "").upper()
+                if oid and ("FILL" in state_ and "UNFILL" not in state_ or not state_):
+                    result = "filled"         # (if Polymarket gives no state, count it as filled to stay careful)
+                elif oid:
+                    result = "not filled"     # nobody sold at our price: nothing bought, no money spent
+                else:
+                    result = "rejected"
+                _log(con, md, slug, title, side, qty, pay, qty * pay, result, oid,
+                     json.dumps(res, default=str)[:400], bot=bot)
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+    except Exception as e:
+        try:
+            _log(con, md, p.get("slug"), title, side, 0, 0, 0, "error", None, str(e)[:300], bot=bot)
+        except Exception:
+            log.warning("real order problem: %s", e)
+
+
+def dashboard_card(con, token, esc):
+    """The real-money box on the Dashboard, with the Practice / Live / Off switch."""
+    try:
+        con.execute(REAL_SCHEMA.strip().rstrip(";"))
+    except Exception:
+        pass
+    md = mode(con)
+    try:
+        ra = json.loads(_status(con, "real_account", "{}"))
+    except Exception:
+        ra = {}
+    st = state(con)
+    rows = con.execute("SELECT ts, mode, side, qty, price, status, title, note, bot FROM real_orders "
+                       "ORDER BY id DESC LIMIT 8").fetchall()
+    n_open = len(open_real(con))
+    color = {"live": "#e5534b", "practice": "#d4a72c", "off": "#8A9BB0"}.get(md, "#8A9BB0")
+
+    def btn(m, label):
+        if not token or m == md:
+            return ""
+        confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder, Consistency Checker and Copycat, $2.50 per bet, "
+                   "max 6 open, stops at half the account.')\"" if m == "live" else "")
+        return ("<form method='post' action='/realmode' style='display:inline;margin-right:6px'>"
+                "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
+                "<button class='sw %s'%s>%s</button></form>" % (m, token, "on" if m != "off" else "off", confirm, label))
+
+    out = ["<div class='card' style='border-left:4px solid %s;margin:14px 0'>" % color,
+           "<div class='k'>Real money: Rise Holder, Consistency Checker, Copycat · $2.50 per bet</div>",
+           "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
+                                                                 "off": "OFF"}.get(md, md)),
+           "<div class='muted' style='font-size:13px'>Account: %s · open real bets: %d/6%s</div>" % (
+               ("$%.2f cash" % ra["cash"]) if ra.get("cash") is not None else (ra.get("why") or "not checked yet"),
+               n_open, " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
+           "<div style='margin:8px 0'>%s%s%s</div>" % (btn("practice", "Practice"), btn("live", "&#9888; Go LIVE"),
+                                                      btn("off", "Off"))]
+    if rows:
+        out.append("<table style='font-size:13px'><tr><th>When</th><th>Mode</th><th>Bot</th><th>Bet</th><th>Side</th>"
+                   "<th class='n'>Contracts</th><th class='n'>Price</th><th>Result</th></tr>")
+        for ts, m, side, qty, px, status, title, note, bot in rows:
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f</td>"
+                       "<td class='n'>%.0fc</td><td title='%s'>%s</td></tr>" % (
+                           time.strftime("%b %d %H:%M", time.localtime(ts)), esc(m), esc(bot or ""),
+                                                         esc((title or "")[:60]), esc(side), qty or 0, (px or 0) * 100,
+                                                         esc(note or ""), esc(status)))
+        out.append("</table>")
+    else:
+        out.append("<p class='muted' style='font-size:13px'>No real orders yet. In Practice, each bet from these 3 bots is "
+                   "checked with Polymarket's preview (no money moves).</p>")
+    out.append("</div>")
+    return "".join(out)

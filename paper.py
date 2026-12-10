@@ -532,6 +532,11 @@ class PaperDesk:
              cost, t, (t + hold_seconds) if hold_seconds else None, why, self._mark(p, side)))
         log.info("PAPER %s bought %.2f %s @ %.3f ($%.2f)  %s", bot, qty, side, avg, cost,
                  (title or p["title"])[:60])
+        if getattr(self, "on_buy", None):
+            try:
+                self.on_buy(bot, p, side, title or p["title"])
+            except Exception as e:
+                log.warning("real-money hook problem: %s", e)
         return True
 
     def sell_price(self, pos, mark, coef):
