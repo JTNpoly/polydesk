@@ -719,6 +719,7 @@ class Lab:
                        api_requests=self.api.requests, api_errors=self.api.errors)
             self.con.commit()
             log.info("scan in progress: %d markets read", n)
+            ALIVE["t"] = time.time()
 
         samples = []
 
@@ -738,6 +739,7 @@ class Lab:
         parsed = {p["slug"]: p for p in plist}
         plist = None
         self.current = parsed
+        ALIVE["t"] = time.time()
         self._memory_guard()
         if now_ts() - getattr(self, "_last_real_check", 0) > 1800:   # real account: read-only check, 2x/hour
             self._last_real_check = now_ts()
@@ -2296,6 +2298,19 @@ def cmd_check(cfg):
         sys.exit(1)
 
 
+ALIVE = {"t": time.time()}
+
+
+def _watchdog(limit=20 * 60):
+    """If the robot makes no progress for 20 minutes (stuck waiting on something), restart it.
+    The service starts it again 10 seconds later, so a hang can never last for hours."""
+    while True:
+        time.sleep(60)
+        if time.time() - ALIVE["t"] > limit:
+            log.warning("watchdog: no progress for %d min, restarting the robot", (time.time() - ALIVE["t"]) // 60)
+            os._exit(5)
+
+
 def cmd_run(cfg):
     if not cfg["dashboard_password"]:
         log.warning("No dashboard password set - anyone with the address can view it.")
@@ -2303,6 +2318,8 @@ def cmd_run(cfg):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("dashboard on port %s", cfg["dashboard_port"])
     lab = Lab(cfg)
+    ALIVE["t"] = time.time()
+    threading.Thread(target=_watchdog, daemon=True).start()
     try:
         alerts.start(HERE, cfg, db_connect, iso)
     except Exception:

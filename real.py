@@ -8,11 +8,32 @@ No orders are sent from this file. Trading comes later, after a practice day and
 import json
 import logging
 import os
+import threading
 import time
 
 log = logging.getLogger("polydesk")
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEY_FILE = os.path.join(HERE, "polymarket_key.txt")
+
+
+def _timed(fn, *args, seconds=20):
+    """Run a Polymarket call, but never wait more than `seconds` (a slow answer must not freeze the robot)."""
+    box = {}
+
+    def run():
+        try:
+            box["ok"] = fn(*args)
+        except Exception as e:      # noqa: BLE001
+            box["err"] = e
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(seconds)
+    if th.is_alive():
+        raise TimeoutError("Polymarket didn't answer within %d seconds" % seconds)
+    if "err" in box:
+        raise box["err"]
+    return box.get("ok")
 
 
 def _load_key():
@@ -59,13 +80,13 @@ def check_account():
         return out
     client = None
     try:
-        client = PolymarketUS(key_id=key[0], secret_key=key[1])
+        client = _timed(lambda: PolymarketUS(key_id=key[0], secret_key=key[1]))
         fn = _find(client, "account", "balances") or _find(client, "accounts", "balances") \
             or _find(client, "account_balances")
         if fn is None:
             out["why"] = "connected tool, but couldn't find the balance call (tell Claude)"
             return out
-        data = _as_dict(fn())
+        data = _as_dict(_timed(fn))
         out["connected"] = True
         out["why"] = "key works (read only, no bets placed)"
         # keep a short version so Claude can see the shape without anything secret in it
@@ -148,11 +169,11 @@ def _client():
     if not key:
         raise RuntimeError("no key saved on the server")
     from polymarket_us import PolymarketUS
-    return PolymarketUS(key_id=key[0], secret_key=key[1])
+    return _timed(lambda: PolymarketUS(key_id=key[0], secret_key=key[1]))
 
 
 def _cash(client):
-    data = _as_dict(_find(client, "account", "balances")())
+    data = _as_dict(_timed(_find(client, "account", "balances")))
     bals = data.get("balances") if isinstance(data, dict) else None
     b = bals[0] if isinstance(bals, list) and bals and isinstance(bals[0], dict) else {}
     for k in ("currentBalance", "balance", "cash", "buyingPower", "availableBalance"):
@@ -237,11 +258,11 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                     "tif": "TIME_IN_FORCE_IMMEDIATE_OR_CANCEL"}
             if md == "practice":
                 prev = _find(client, "orders", "preview")
-                res = _as_dict(prev(body)) if prev else {"note": "no preview call in this SDK version"}
+                res = _as_dict(_timed(prev, body)) if prev else {"note": "no preview call in this SDK version"}
                 _log(con, md, slug, title, side, qty, pay, qty * pay, "previewed", None,
                      json.dumps(res, default=str)[:400], bot=bot)
             else:
-                res = _as_dict(client.orders.create(body))
+                res = _as_dict(_timed(client.orders.create, body, seconds=30))
                 oid = str(res.get("id") or res.get("orderId") or "")
                 state_ = str(res.get("state") or "").upper()
                 if oid and ("FILL" in state_ and "UNFILL" not in state_ or not state_):
