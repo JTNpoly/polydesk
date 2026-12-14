@@ -132,7 +132,7 @@ CREATE TABLE IF NOT EXISTS real_orders (
     qty REAL, price REAL, cost REAL, status TEXT, order_id TEXT, note TEXT
 );
 """
-REAL_BOTS_DEFAULT = ("Rise Holder", "Consistency Checker", "Copycat")
+REAL_BOTS_DEFAULT = ("Rise Holder",)
 _TABLE_READY = {"v": False}
 
 
@@ -332,7 +332,7 @@ def dashboard_card(con, token, esc):
     stake = 2.50
     age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
     out = ["<div class='card' style='border-left:4px solid %s;margin:14px 0'>" % color,
-           "<div class='k'>Real money: Rise Holder, Consistency Checker, Copycat · $2.50 per bet</div>",
+           "<div class='k'>Real money: Rise Holder only · $2.50 per bet</div>",
            "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
                                                                  "off": "OFF"}.get(md, md)),
            "<div style='font-size:15px;margin:4px 0'>Polymarket cash: <b>%s</b>%s</div>" % (
@@ -363,7 +363,7 @@ def dashboard_card(con, token, esc):
         out.append("</table>")
     else:
         out.append("<p class='muted' style='font-size:13px'>%s</p>" % {
-            "live": "No real orders yet. In LIVE, the next bet from these 3 bots will use real money.",
+            "live": "No real orders yet. In LIVE, the next Rise Holder bet will use real money.",
             "practice": "No real orders yet. In Practice, each bet from these 3 bots is checked with Polymarket's "
                         "preview (no money moves).",
         }.get(md, "Real betting is Off: nothing is bought or checked."))

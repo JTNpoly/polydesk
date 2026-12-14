@@ -2139,6 +2139,10 @@ def make_handler(cfg):
                     return
                 con = db_connect(cfg["db_path"])
                 try:
+                    row = con.execute("SELECT v FROM status WHERE k='real_mode'").fetchone()
+                    if m == "live" and (not row or row[0] != "live"):
+                        # pressing Go LIVE starts a fresh bankroll: the half-stop and daily stop count from now
+                        set_status(con, real_state="{}")
                     set_status(con, real_mode=m)
                     con.commit()
                 finally:
