@@ -1,7 +1,6 @@
 """
 Free add-on: SharpAPI (free plan: DraftKings + FanDuel, pre-game odds, 60s delay, 12 requests a minute).
-Covers NBA, college hoops, NFL, college football, NHL, plus soccer, UFC/MMA, tennis and rugby leagues the
-free plan offers. A background helper saves each game's moneyline from both books into books.db every 10 minutes until the
+Covers every sport and league the free plan offers (no league filter). A background helper saves each game's moneyline from both books into books.db every 10 minutes until the
 game starts. The last price saved before the start = the "closing line" the pros grade bets against.
 The Bot Lab uses it to ask: did each bot buy cheaper than what the sportsbooks thought was fair?
 The key lives only in sharpapi_key.txt on the server (never in GitHub, never in the chat).
@@ -21,9 +20,6 @@ log = logging.getLogger("polydesk")
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEY_FILE = os.path.join(HERE, "sharpapi_key.txt")
 BASE = "https://api.sharpapi.io/api/v1"
-WANTED = {"nba": "NBA", "ncaab": "College basketball", "ncaamb": "College basketball", "cbb": "College basketball",
-          "nfl": "NFL", "ncaaf": "College football", "cfb": "College football", "nhl": "NHL"}
-FALLBACK = ["nba", "ncaab", "nfl", "ncaaf", "nhl", "ufc", "epl", "mls", "ucl", "atp", "wta"]
 EVERY = 600            # one sweep every 10 minutes
 GAP = 6                # 6 s between calls = 10 a minute, under the free 12
 STATE = {"ok": False, "error": "not started", "last": 0, "rows": 0, "calls": 0, "leagues": [], "since": 0}
@@ -63,47 +59,6 @@ def _ts(x):
         return None
 
 
-EXTRA_SPORTS = ("soccer", "football_soccer", "mma", "ufc", "tennis", "rugby")
-EXTRA_SLUGS = ("ufc", "mma", "epl", "mls", "laliga", "la-liga", "bundesliga", "serie", "ligue", "ucl", "champions",
-               "europa", "atp", "wta", "tennis", "rugby", "premiership", "six-nations", "super-rugby", "nrl")
-MAX_LEAGUES = 25
-
-
-def _league_objs(obj, out):
-    """Every dict that looks like a league: has a slug/id/key, maybe a sport."""
-    if isinstance(obj, dict):
-        slug = next((obj[k] for k in ("slug", "key", "id", "code") if isinstance(obj.get(k), str)), None)
-        if slug:
-            sp = obj.get("sport") or obj.get("sport_slug") or ""
-            if isinstance(sp, dict):
-                sp = sp.get("slug") or sp.get("name") or ""
-            out.append((slug.lower(), str(sp).lower()))
-        for v in obj.values():
-            _league_objs(v, out)
-    elif isinstance(obj, list):
-        for v in obj:
-            _league_objs(v, out)
-
-
-def _wanted(slug, sport):
-    if slug in WANTED:
-        return 0
-    if any(x in sport for x in EXTRA_SPORTS) or any(x in slug for x in EXTRA_SLUGS):
-        return 1
-    return None
-
-
-def _leagues(key):
-    try:
-        found = []
-        _league_objs(_get(key, "/leagues"), found)
-        pick = sorted({(w, sl) for sl, sp in found for w in [_wanted(sl, sp)] if w is not None})
-        pick = [sl for _w, sl in pick][:MAX_LEAGUES]      # US leagues first, then soccer / UFC / tennis / rugby
-        return pick or FALLBACK
-    except Exception:
-        return FALLBACK
-
-
 def _setup(con):
     con.execute("""CREATE TABLE IF NOT EXISTS lines (
         event_id TEXT, book TEXT, league TEXT, home TEXT, away TEXT, start_ts REAL,
@@ -118,44 +73,48 @@ def _is_moneyline(row):
     return "moneyline" in mt or mt in ("h2h", "ml", "winner", "match_winner")
 
 
+MAX_PAGES = 60          # 60 pages x 200 rows, 6 s apart = about 6 minutes per sweep
+
+
 def sweep(key, con):
+    """Every sport the free plan has: page through all pre-game main lines, keep the moneylines."""
     now = time.time()
     rows = 0
-    if not STATE["leagues"] or now - STATE["since"] > 86400:
-        STATE["leagues"], STATE["since"] = _leagues(key), now
+    seen = set()
+    cursor = None
+    for page in range(MAX_PAGES):
+        params = {"market": "main", "is_live": "false", "limit": 200, "sort": "event_start_time"}
+        if cursor:
+            params["cursor"] = cursor
+        try:
+            resp = _get(key, "/odds", params)
+        except urllib.error.HTTPError as e:
+            if page == 0 or e.code in (401, 403):
+                raise
+            break
+        for r in resp.get("data") or []:
+            if not _is_moneyline(r) or r.get("is_live"):
+                continue
+            start = _ts(r.get("event_start_time"))
+            prob = r.get("odds_probability")
+            if prob is None and r.get("odds_decimal"):
+                prob = 1.0 / float(r["odds_decimal"])
+            side = (r.get("team_side") or "").lower()
+            if not start or start <= now or prob is None or side not in ("home", "away", "draw"):
+                continue
+            lg = str(r.get("league") or r.get("sport") or "?").lower()
+            seen.add(lg)
+            con.execute("INSERT OR REPLACE INTO lines VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                str(r.get("event_id")), str(r.get("sportsbook")), lg, r.get("home_team"), r.get("away_team"),
+                start, side, r.get("selection"), float(prob), now))
+            rows += 1
+        con.commit()
+        pg = resp.get("pagination") or {}
+        cursor = pg.get("next_cursor")
         time.sleep(GAP)
-    for lg in STATE["leagues"]:
-        cursor = None
-        for _page in range(8):
-            params = {"league": lg, "market": "main", "is_live": "false", "limit": 200}
-            if cursor:
-                params["cursor"] = cursor
-            try:
-                resp = _get(key, "/odds", params)
-            except urllib.error.HTTPError as e:
-                if e.code in (401, 403) and lg == STATE["leagues"][0] and not rows:
-                    raise
-                break                                   # this league not on the free plan / not found: skip it
-            for r in resp.get("data") or []:
-                if not _is_moneyline(r) or r.get("is_live"):
-                    continue
-                start = _ts(r.get("event_start_time"))
-                prob = r.get("odds_probability")
-                if prob is None and r.get("odds_decimal"):
-                    prob = 1.0 / float(r["odds_decimal"])
-                side = (r.get("team_side") or "").lower()
-                if not start or start <= now or prob is None or side not in ("home", "away", "draw"):
-                    continue
-                con.execute("INSERT OR REPLACE INTO lines VALUES (?,?,?,?,?,?,?,?,?,?)", (
-                    str(r.get("event_id")), str(r.get("sportsbook")), lg, r.get("home_team"), r.get("away_team"),
-                    start, side, r.get("selection"), float(prob), now))
-                rows += 1
-            con.commit()
-            pg = resp.get("pagination") or {}
-            cursor = pg.get("next_cursor")
-            time.sleep(GAP)
-            if not pg.get("has_more") or not cursor:
-                break
+        if not pg.get("has_more") or not cursor:
+            break
+    STATE["leagues"] = sorted(seen)
     con.execute("DELETE FROM lines WHERE start_ts < ?", (now - 60 * 86400,))
     con.commit()
     return rows
