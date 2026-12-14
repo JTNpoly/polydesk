@@ -68,7 +68,7 @@ DEFAULT_CONFIG = {
     "use_kalshi": True,              # compare prices with Kalshi
     "use_polymarket": True,          # compare prices with the main Polymarket exchange
     "gap_cents": 5,                  # other exchange disagrees by this much = signal
-    "cross_refresh_minutes": 10,     # how often to re-read the other exchanges
+    "cross_refresh_minutes": 30,     # how often to re-read the other exchanges (heavy: ~55k Kalshi markets)
     "match_min_score": 0.75,
     "paper_start_cash": 1500,        # pretend wallet starting balance
     "paper_stake": 10,               # pretend dollars per trade (small bets = more bets per $375 wallet)
@@ -699,6 +699,8 @@ class Lab:
                 self.cross.refresh(self.match_view())
             except Exception:
                 log.exception("other-exchange refresh failed")
+            import memtrim
+            memtrim.trim()                 # reading ~55,000 Kalshi markets leaves a lot to clean up
             time.sleep(max(30, self.cfg["cross_refresh_minutes"] * 60 - (now_ts() - start)))
 
     # ---- one scan ------------------------------------------------------- #
@@ -888,6 +890,8 @@ class Lab:
         self.con.commit()
         log.info("scan: %d markets (%d usable), %d new signals, %.1fs",
                  raw_count, len(parsed), n_signals, now_ts() - t0)
+        import memtrim
+        memtrim.trim()                     # hand unused memory back after every scan
 
     # ---- detectors -------------------------------------------------------- #
     def detect(self, p, t):
@@ -2337,6 +2341,8 @@ def _watchdog(limit=20 * 60):
 
 
 def cmd_run(cfg):
+    import memtrim
+    memtrim.setup()
     if not cfg["dashboard_password"]:
         log.warning("No dashboard password set - anyone with the address can view it.")
     server = ThreadingHTTPServer(("0.0.0.0", int(cfg["dashboard_port"])), make_handler(cfg))

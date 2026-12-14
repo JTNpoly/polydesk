@@ -112,7 +112,10 @@ def bot_rows(con, label, bcon=None):
         cm = sum(clv) / cn if cn else 0.0
         csd = math.sqrt(sum((c - cm) ** 2 for c in clv) / (cn - 1)) if cn > 1 else 0
         ct = cm / (csd / math.sqrt(cn)) if csd > 0 else 0.0
-        be = _book_edges(con, bcon, bot)
+        live_bot = bot.startswith("Lab: LIVE")      # bought mid-game: a before-game price isn't a fair yardstick
+        be = [] if live_bot else _book_edges(con, bcon, bot)
+        if live_bot:
+            cn, cm, ct = 0, 0.0, 0.0
         out.append({"book_n": len(be), "book": sum(be) / len(be) if be else 0.0,
                     "bot": bot, "where": label, "n": n, "won": sum(1 for r in rows if r[3] > 0), "pnl": pnl,
                     "roi": pnl / staked, "z": z, "p": p_luck, "first": first, "second": second,
@@ -310,6 +313,8 @@ def _disk(main_path):
 def _worker(main_path, shadow_path, css, esc):
     try:
         html = build(main_path, shadow_path, css, esc)
+        import memtrim
+        memtrim.trim()
         try:
             with open(_disk(main_path), "w") as f:      # survives restarts: no more waiting after an update
                 f.write(html)
