@@ -88,7 +88,7 @@ def check_account():
             return out
         data = _as_dict(_timed(fn))
         out["connected"] = True
-        out["why"] = "key works (read only, no bets placed)"
+        out["why"] = "key works"
         # keep a short version so Claude can see the shape without anything secret in it
         out["balances"] = json.loads(json.dumps(data, default=str))
         cash = None
@@ -311,13 +311,44 @@ def dashboard_card(con, token, esc):
                 "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
                 "<button class='sw %s'%s>%s</button></form>" % (m, token, "on" if m != "off" else "off", confirm, label))
 
+    # How the bot's own real bets did (bets placed by hand on Polymarket are not in here)
+    done = won = still = 0
+    spent = back = 0.0
+    try:
+        for slug, side, qty, cost in con.execute(
+                "SELECT slug, side, qty, cost FROM real_orders WHERE mode='live' AND status='filled'"):
+            spent += cost or 0
+            row = con.execute("SELECT settle FROM markets WHERE slug=?", (slug,)).fetchone()
+            if row is None or row[0] is None:
+                still += 1
+                continue
+            got = (qty or 0) * (row[0] if side == "YES" else 1 - row[0])
+            back += got
+            done += 1
+            won += 1 if got > (cost or 0) else 0
+    except Exception:
+        pass
+    cash = ra.get("cash")
+    stake = 2.50
+    age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
     out = ["<div class='card' style='border-left:4px solid %s;margin:14px 0'>" % color,
            "<div class='k'>Real money: Rise Holder, Consistency Checker, Copycat · $2.50 per bet</div>",
            "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
                                                                  "off": "OFF"}.get(md, md)),
-           "<div class='muted' style='font-size:13px'>Account: %s · open real bets: %d/15%s</div>" % (
-               ("$%.2f cash" % ra["cash"]) if ra.get("cash") is not None else (ra.get("why") or "not checked yet"),
-               n_open, " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
+           "<div style='font-size:15px;margin:4px 0'>Polymarket cash: <b>%s</b>%s</div>" % (
+               ("$%.2f" % cash) if cash is not None else esc(ra.get("why") or "not checked yet"),
+               (" <span class='muted' style='font-size:12px'>(checked %.0f min ago)</span>" % age)
+               if age is not None else ""),
+           "<div class='muted' style='font-size:13px'>The bot's real bets: %d finished (%d won), %d still open · "
+           "spent $%.2f on finished + open, got back $%.2f so far%s</div>" % (
+               done, won, still, spent, back,
+               " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
+           "<div class='muted' style='font-size:12px'>Only counts bets this bot placed. Bets you place yourself on "
+           "Polymarket aren't included here.</div>",
+           ("<div style='color:#d4a72c;font-size:13px;margin-top:4px'><b>Cash is under $%.2f, so the bot can't place "
+            "a real bet.</b> Nothing will happen until money is added.%s</div>" % (
+                stake, " Tip: press Off so it stops trying." if md == "live" else ""))
+           if (cash is not None and cash < stake and md != "off") else "",
            "<div style='margin:8px 0'>%s%s%s</div>" % (btn("practice", "Practice"), btn("live", "&#9888; Go LIVE"),
                                                       btn("off", "Off"))]
     if rows:
@@ -331,7 +362,10 @@ def dashboard_card(con, token, esc):
                                                          esc(note or ""), esc(status)))
         out.append("</table>")
     else:
-        out.append("<p class='muted' style='font-size:13px'>No real orders yet. In Practice, each bet from these 3 bots is "
-                   "checked with Polymarket's preview (no money moves).</p>")
+        out.append("<p class='muted' style='font-size:13px'>%s</p>" % {
+            "live": "No real orders yet. In LIVE, the next bet from these 3 bots will use real money.",
+            "practice": "No real orders yet. In Practice, each bet from these 3 bots is checked with Polymarket's "
+                        "preview (no money moves).",
+        }.get(md, "Real betting is Off: nothing is bought or checked."))
     out.append("</div>")
     return "".join(out)

@@ -59,7 +59,27 @@ VARIANTS += [
     ("Lab: Rise college winners", "follow", lambda f: f["sport"] == "College" and f["kind"] == "winner"),
     ("Lab: Rise NBA coin flips", "follow", lambda f: f["sport"] == "NBA" and 0.35 <= f["price"] <= 0.65),
 ]
-LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS}
+# Live-game test bots: same 5c+ jump trigger, but DURING the game (prices swing a lot more).
+# f["kind"], f["sport"], f["move"], f["price"] as above.
+LIVE_VARIANTS = [
+    ("Lab: LIVE Rise any game", "follow", lambda f: True),
+    ("Lab: LIVE Fade any game", "fade", lambda f: True),
+    ("Lab: LIVE Fade big swings (10c+)", "fade", lambda f: f["move"] >= 10),
+    ("Lab: LIVE Fade huge swings (15c+)", "fade", lambda f: f["move"] >= 15),
+    ("Lab: LIVE Rise favorites (65c+)", "follow", lambda f: f["price"] >= 0.65),
+    ("Lab: LIVE Fade to the underdog (pay under 35c)", "fade", lambda f: f["price"] < 0.35),
+    ("Lab: LIVE Rise winner bets", "follow", lambda f: f["kind"] == "winner"),
+    ("Lab: LIVE Fade winner bets", "fade", lambda f: f["kind"] == "winner"),
+    ("Lab: LIVE Rise NBA", "follow", lambda f: f["sport"] == "NBA"),
+    ("Lab: LIVE Fade NBA", "fade", lambda f: f["sport"] == "NBA"),
+    ("Lab: LIVE Rise NFL", "follow", lambda f: f["sport"] == "NFL"),
+    ("Lab: LIVE Fade NFL", "fade", lambda f: f["sport"] == "NFL"),
+    ("Lab: LIVE Rise College", "follow", lambda f: f["sport"] == "College"),
+    ("Lab: LIVE Fade College", "fade", lambda f: f["sport"] == "College"),
+    ("Lab: LIVE Rise Soccer", "follow", lambda f: f["sport"] == "Soccer"),
+    ("Lab: LIVE Fade Soccer", "fade", lambda f: f["sport"] == "Soccer"),
+]
+LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS + LIVE_VARIANTS}
 SHADOW_DB = "shadow.db"
 
 
@@ -96,26 +116,30 @@ class Shadow:
             if (p.get("category") or "").lower() != "sports" or abs(move_c) < 5:
                 return
             end = paper.parse_ts(p.get("end"))
-            if self.desk.is_live(p, title, t) or (end and end - t < 12 * 3600):
+            live = self.desk.is_live(p, title, t)
+            if (p["ask"] - p["bid"]) * 100 > (2.01 if live else 1.01):
                 return
-            if (p["ask"] - p["bid"]) * 100 > 1.01:
+            if paper.COIN_FLIP_WORDS.search(title or "") or not paper.one_game(title):
                 return
             start = paper.parse_ts(p.get("game_start"))
-            finish = start or end
-            if not finish or finish > t + 3 * 86400 or paper.COIN_FLIP_WORDS.search(title or "") \
-                    or not paper.one_game(title):
-                return
+            if not live:
+                if end and end - t < 12 * 3600:
+                    return
+                finish = start or end
+                if not finish or finish > t + 3 * 86400:
+                    return
             follow = "YES" if direction > 0 else "NO"
             fade = "NO" if direction > 0 else "YES"
             sport = (tags.tag_of(title or "", p.get("slug") or "") or ("Other",))[0]
             base = {"sport": sport, "move": abs(move_c), "kind": _market_kind(title),
-                    "hrs": (start - t) / 3600 if start else None}
-            for name, how, rule in VARIANTS:
+                    "hrs": (start - t) / 3600 if start and not live else None}
+            for name, how, rule in (LIVE_VARIANTS if live else VARIANTS):
                 side = follow if how == "follow" else fade
                 f = dict(base, price=p["ask"] if side == "YES" else 1 - p["bid"])
                 if rule(f):
                     self.desk.buy(name, p, side, None, "moved %+.0fc, %s" % (
-                        move_c, "betting the move was right" if how == "follow" else "betting it went too far"),
+                        move_c, ("during the game, " if live else "") +
+                        ("betting the move was right" if how == "follow" else "betting it went too far")),
                                   t, title, url, game)
         except Exception as e:
             log.info("shadow signal skipped: %s", e)

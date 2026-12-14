@@ -195,6 +195,44 @@ def _table(rows, esc, show_clv=True):
     return "".join(h)
 
 
+def top_picks(rows, esc):
+    """Plain-words box: which bots look most promising, judged strictly (with ~80 bots, some get lucky)."""
+    def ok_halves(r):
+        return r["first"] > 0 and r["second"] > 0
+    def price_ok(r):           # if we have CLV or sportsbook data, it must not be negative
+        bad = (r.get("clv_n", 0) >= 10 and r["clv"] < 0) or (r.get("book_n", 0) >= 10 and r.get("book", 0) < 0)
+        return not bad
+    strong = [r for r in rows if r["n"] >= 50 and r["p"] < 0.01 and r["pnl"] > 0 and ok_halves(r) and price_ok(r)]
+    watch = [r for r in rows if r not in strong and r["n"] >= 20 and r["p"] < 0.15 and r["pnl"] > 0
+             and ok_halves(r) and price_ok(r)]
+    strong.sort(key=lambda r: r["p"])
+    watch.sort(key=lambda r: r["p"])
+    picks = [("Looking real", r) for r in strong[:3]] + [("Worth watching", r) for r in watch[:3 - min(3, len(strong))]]
+    out = ["<div class='card' style='margin:12px 0;border-left:4px solid #2da44e'><div class='k'>Top picks right now</div>"]
+    if not picks:
+        out.append("<p style='margin:6px 0'>No bot has earned a spot yet. That's normal early on: a bot needs about "
+                   "20+ finished bets, a profit in both its older and newer half, and a low chance it's luck.</p>")
+    else:
+        out.append("<ol style='margin:6px 0 4px 18px;padding:0'>")
+        for label, r in picks:
+            where = {"main": "your bot", "test": "hidden test bot", "replay": "replay only (not proven live)"}[r["where"]]
+            extra = []
+            if r.get("clv_n"):
+                extra.append("CLV %+.1fc" % r["clv"])
+            if r.get("book_n"):
+                extra.append("books say %+.1fc" % r["book"])
+            out.append("<li style='margin:4px 0'><b>%s</b> (%s): <b>%s</b>. %d finished bets, %s$%.2f (%+.1f%%), "
+                       "%s chance it's luck%s.</li>" % (
+                           esc(r["bot"].replace("Lab: ", "")), where, label, r["n"], "+" if r["pnl"] >= 0 else "-",
+                           abs(r["pnl"]), 100 * r["roi"],
+                           ("%.0f%%" % (100 * r["p"])) if r["p"] >= 0.01 else "under 1%",
+                           (", " + ", ".join(extra)) if extra else ""))
+        out.append("</ol>")
+    out.append("<p class='muted' style='font-size:12px;margin:4px 0 0'>Strict on purpose: with this many bots, a few "
+               "will look great by luck. Real money only after a bot stays here for 100+ bets.</p></div>")
+    return "".join(out)
+
+
 def build(main_path, shadow_path, css, esc):
     t0 = time.time()
     bpath = os.path.join(os.path.dirname(os.path.abspath(main_path)), "books.db")
@@ -228,11 +266,12 @@ def build(main_path, shadow_path, css, esc):
     out.append("<p class='muted'><b>Books say</b>: for \"who wins\" bets, how many cents cheaper the bot bought "
                "than DraftKings and FanDuel's fair price right before the game (vig removed; free SharpAPI). "
                "Positive = the bot got a better price than the sportsbooks thought fair. Fills in as games start.</p>")
+    out.append(top_picks(main + shadow + rep, esc))
     out.append("<h3>Your bots (live, fake money)</h3>" + _table(sorted(main, key=key), esc))
     out.append("<h3>🧪 Hidden test bots (live, fake money, not on the Dashboard)</h3>" +
                (_table(sorted(shadow, key=key), esc) if shadow else
-                "<p class='muted'>No finished bets yet: they started today. The replay below shows how they "
-                "would have done.</p>"))
+                "<p class='muted'>No finished bets yet. The replay below shows how the before-game ones "
+                "would have done. The LIVE ones (betting during games) only count from now on.</p>"))
     out.append("<h3>🔁 Replay: same ideas re-run on %d saved price jumps</h3><p class='muted'>One bet per game, $10, "
                "real fees, at the price we saw then (a bit optimistic: someone had to be selling). Compare each test "
                "bot to the plain Rise Holder row.</p>" % n_moves + _table(sorted(rep, key=key), esc, show_clv=False))
