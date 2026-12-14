@@ -13,10 +13,12 @@ Four bots built on the ESPN games the robot already saves (scores + sportsbook o
 Each returns games in the Sportsbook Picker's format so the same Polymarket matcher finds the markets,
 plus a 'pick' per bot: which team to back, the most to pay, and a plain-English reason.
 """
+import json
 import time
 from collections import defaultdict
 
 import hunches
+import torvik
 
 SOON = 8 * 3600
 
@@ -70,6 +72,11 @@ class Picks:
     def select(self, t):
         """Returns (games, picks): picks[bot][game_label] = {"team", "max_px", "why"}."""
         r = self.ratings(t)
+        torvik.refresh()
+        try:
+            self.con.execute("INSERT OR REPLACE INTO status VALUES ('torvik', ?)", (json.dumps(torvik.status()),))
+        except Exception:
+            pass
         games, picks = {}, defaultdict(dict)
         rows = self.con.execute(
             "SELECT * FROM espn_games WHERE done=0 AND start > ? AND start < ? AND home_ml IS NOT NULL "
@@ -125,14 +132,21 @@ class Picks:
                             dog, dfair * 100, o, d)}
                     games[label] = self._game(g, t, fh)
 
-            # CBB Home Value Bot: home team rated better, but books have it as an underdog / coin flip
+            # CBB Home Value Bot: home team rated better, but books have it as an underdog / coin flip.
+            # Uses Bart Torvik's T-Rank when it can be read (free add-on), else the homemade rating.
             if g["league"] == "NCAAB" and fresh:
-                rh, ra = r["cbb"].get(g["home"]), r["cbb"].get(g["away"])
+                th = torvik.margin(g["home"], g["home_loc"])
+                ta = torvik.margin(g["away"], g["away_loc"])
+                src = "T-Rank"
+                if th is not None and ta is not None:
+                    rh, ra = th + 3.5, ta            # T-Rank margins are neutral-court: add home court
+                else:
+                    rh, ra, src = r["cbb"].get(g["home"]), r["cbb"].get(g["away"]), "homemade rating"
                 if rh is not None and ra is not None and rh > ra and fh < 0.55:
                     picks["CBB Home Value Bot"][label] = {
                         "team": g["home"], "max_px": min(0.58, fh + 0.03), "min_px": 0.15,
-                        "why": "%s at home rated %.1f pts better per game than %s, but books give it only %.0f%%" % (
-                            g["home"], rh - ra, g["away"], fh * 100)}
+                        "why": "%s at home rated %.1f pts better than %s (%s), but books give it only %.0f%%" % (
+                            g["home"], rh - ra, g["away"], src, fh * 100)}
                     games[label] = self._game(g, t, fh)
         # forget old line memory
         for gid in [k for k, v in self.moves.items() if t - v[3] > 6 * 3600]:

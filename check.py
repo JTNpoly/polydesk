@@ -239,6 +239,16 @@ def self_check(cfg, db_connect):
                 for b, v in pk.items()))
         except Exception:
             add("warn", "New ESPN bots", "no report yet (wait one scan after a restart)")
+        try:
+            tv = json.loads(con.execute("SELECT v FROM status WHERE k='torvik'").fetchone()[0])
+            if tv.get("teams"):
+                add("ok", "T-Rank (free CBB ratings)", "%d teams, season %s, read %.1f h ago" % (
+                    tv["teams"], tv.get("season"), tv.get("age_h") or 0))
+            else:
+                add("warn", "T-Rank (free CBB ratings)", "not read: %s (CBB bot uses the homemade rating)" % (
+                    tv.get("error") or "not tried yet"))
+        except Exception:
+            pass
 
         try:
             mb = con.execute("SELECT v FROM status WHERE k='memory_mb'").fetchone()
