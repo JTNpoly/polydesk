@@ -1,0 +1,132 @@
+"""
+Shadow lab: test bots that bet FAKE money only, in their own database (shadow.db), hidden from the main
+Dashboard and never copied with real money. They are variations of the Rise Holder trigger (sports price
+jumped 5c+ before the game, hold to the result) so we can find WHERE its edge is, plus one 'opposite' test.
+
+Grading for every bot (main and shadow) lives in grade.py.
+"""
+import json
+import logging
+import re
+import sqlite3
+import time
+
+import paper
+import tags
+
+log = logging.getLogger("polydesk")
+
+def _market_kind(title):
+    t = (title or "").lower()
+    if "record at least" in t:
+        return "prop"
+    if " cover " in t or "spread" in t:
+        return "spread"
+    if "total in" in t or "more than" in t and " in " in t:
+        return "total"
+    if "who will win" in t or " beat " in t or " defeat " in t:
+        return "winner"
+    return "other"
+
+
+# Each test bot: (name, follow or fade, rule). f has: sport, move (cents), price (paid), kind, hrs (to start or None)
+_SPORTS = ("NBA", "College", "NHL", "NFL", "Tennis", "Soccer")
+VARIANTS = []
+for sp in _SPORTS:
+    VARIANTS.append(("Lab: Rise %s only" % sp, "follow", lambda f, sp=sp: f["sport"] == sp))
+    VARIANTS.append(("Lab: Rise %s big jumps (8c+)" % sp, "follow", lambda f, sp=sp: f["sport"] == sp and f["move"] >= 8))
+    VARIANTS.append(("Lab: Fade %s big jumps (8c+)" % sp, "fade", lambda f, sp=sp: f["sport"] == sp and f["move"] >= 8))
+for kd, nm in (("winner", "winner bets"), ("spread", "spreads"), ("total", "totals"), ("prop", "player props")):
+    VARIANTS.append(("Lab: Rise %s" % nm, "follow", lambda f, kd=kd: f["kind"] == kd))
+    VARIANTS.append(("Lab: Fade %s" % nm, "fade", lambda f, kd=kd: f["kind"] == kd))
+VARIANTS += [
+    ("Lab: Rise small jumps (5-7c)", "follow", lambda f: f["move"] < 8),
+    ("Lab: Rise big jumps (8c+)", "follow", lambda f: f["move"] >= 8),
+    ("Lab: Rise huge jumps (12c+)", "follow", lambda f: f["move"] >= 12),
+    ("Lab: Fade big jumps (8c+)", "fade", lambda f: f["move"] >= 8),
+    ("Lab: Fade huge jumps (12c+)", "fade", lambda f: f["move"] >= 12),
+    ("Lab: Rise coin flips (35-65c)", "follow", lambda f: 0.35 <= f["price"] <= 0.65),
+    ("Lab: Rise favorites (65c+)", "follow", lambda f: f["price"] >= 0.65),
+    ("Lab: Rise big favorites (80c+)", "follow", lambda f: f["price"] >= 0.80),
+    ("Lab: Rise underdogs (under 35c)", "follow", lambda f: f["price"] < 0.35),
+    ("Lab: Fade to the underdog (pay under 35c)", "fade", lambda f: f["price"] < 0.35),
+    ("Lab: Fade to the favorite (pay 65c+)", "fade", lambda f: f["price"] >= 0.65),
+    ("Lab: Rise close to game (<12h)", "follow", lambda f: f["hrs"] is not None and f["hrs"] < 12),
+    ("Lab: Rise last 3 hours", "follow", lambda f: f["hrs"] is not None and f["hrs"] < 3),
+    ("Lab: Rise early (>24h)", "follow", lambda f: f["hrs"] is not None and f["hrs"] > 24),
+    ("Lab: Rise NBA spreads", "follow", lambda f: f["sport"] == "NBA" and f["kind"] == "spread"),
+    ("Lab: Rise NBA props", "follow", lambda f: f["sport"] == "NBA" and f["kind"] == "prop"),
+    ("Lab: Rise college winners", "follow", lambda f: f["sport"] == "College" and f["kind"] == "winner"),
+    ("Lab: Rise NBA coin flips", "follow", lambda f: f["sport"] == "NBA" and 0.35 <= f["price"] <= 0.65),
+]
+LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS}
+SHADOW_DB = "shadow.db"
+
+
+class Shadow:
+    def __init__(self, cfg, main_db_path, book_fn):
+        path = main_db_path.replace("lab.db", SHADOW_DB) if main_db_path.endswith("lab.db") else \
+            main_db_path + ".shadow"
+        self.path = path
+        self.con = sqlite3.connect(path, timeout=30)
+        self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.executescript(paper.PAPER_SCHEMA)
+        self.con.execute("CREATE TABLE IF NOT EXISTS status (k TEXT PRIMARY KEY, v TEXT)")
+        self.con.commit()
+        # the real market list lives in the main database: read it from there
+        self.con.execute("ATTACH DATABASE ? AS core", (main_db_path,))
+        scfg = dict(cfg)
+        scfg["paper_bots"] = list(LAB_BOTS)
+        self.desk = paper.PaperDesk(self.con, scfg)
+        self.desk.book_fn = book_fn
+        self.desk.enabled = set(LAB_BOTS)
+        each = float(cfg.get("paper_bot_money", 375))
+        for bot in LAB_BOTS:
+            if not self.con.execute("SELECT 1 FROM paper_wallet WHERE k=?", ("cash:" + bot,)).fetchone():
+                self.con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("cash:" + bot, each))
+                self.con.execute("INSERT INTO paper_wallet VALUES (?, ?)", ("start:" + bot, each))
+        self.con.commit()
+
+    def on_signal(self, kind, tag, direction, p, t, title, url, game, move_c):
+        """Same trigger as Rise Holder, then each test bot's own filter."""
+        try:
+            if direction == 0 or kind != "line move" or tag.startswith("jumped to 50c"):
+                return
+            if (p.get("category") or "").lower() != "sports" or abs(move_c) < 5:
+                return
+            end = paper.parse_ts(p.get("end"))
+            if self.desk.is_live(p, title, t) or (end and end - t < 12 * 3600):
+                return
+            if (p["ask"] - p["bid"]) * 100 > 1.01:
+                return
+            start = paper.parse_ts(p.get("game_start"))
+            finish = start or end
+            if not finish or finish > t + 3 * 86400 or paper.COIN_FLIP_WORDS.search(title or "") \
+                    or not paper.one_game(title):
+                return
+            follow = "YES" if direction > 0 else "NO"
+            fade = "NO" if direction > 0 else "YES"
+            sport = (tags.tag_of(title or "", p.get("slug") or "") or ("Other",))[0]
+            base = {"sport": sport, "move": abs(move_c), "kind": _market_kind(title),
+                    "hrs": (start - t) / 3600 if start else None}
+            for name, how, rule in VARIANTS:
+                side = follow if how == "follow" else fade
+                f = dict(base, price=p["ask"] if side == "YES" else 1 - p["bid"])
+                if rule(f):
+                    self.desk.buy(name, p, side, None, "moved %+.0fc, %s" % (
+                        move_c, "betting the move was right" if how == "follow" else "betting it went too far"),
+                                  t, title, url, game)
+        except Exception as e:
+            log.info("shadow signal skipped: %s", e)
+
+    def update(self, parsed, t, full_title, market_url, game_of):
+        try:
+            settles = {r["slug"]: r["settle"] for r in self.con.execute(
+                "SELECT m.slug, m.settle FROM core.markets m JOIN paper_positions p ON p.slug=m.slug "
+                "WHERE p.status='open' AND m.settle IS NOT NULL")}
+            # markets.last_seen for 'closed, no result' handling comes from the core list
+            self.desk.update(parsed, t, full_title, market_url, settles, game_of)
+            self.con.commit()
+        except Exception as e:
+            log.info("shadow update skipped: %s", e)

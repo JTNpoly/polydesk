@@ -1,0 +1,221 @@
+"""
+Bot Lab report card: is each bot's result a real edge or luck?
+
+For every bot (main and hidden test bots):
+  * Luck test: if every price had been fair (no edge at all), how often would luck alone give a result this
+    good? Each finished bet is a coin weighted by the price paid; we add them up (normal approximation of the
+    10,000-run simulation, same answer, much less work for the server).
+  * CLV (closing line value): price paid vs the price right as the game started. Pros' fastest test of skill.
+  * Older half vs newer half: a real edge shows up in both.
+Plus a REPLAY: the Rise Holder trigger and every test variation re-run over the saved price jumps of the
+last weeks (assumes we could buy at the price seen, so it's a bit optimistic).
+"""
+import math
+import sqlite3
+import threading
+import time
+from collections import defaultdict
+
+import paper
+import shadow
+import tags
+
+_cache = {"t": 0, "html": "", "busy": False}
+
+
+def _phi(z):
+    return 0.5 * (1 + math.erf(z / math.sqrt(2)))
+
+
+def luck(rows):
+    """rows: (qty, entry_px, cost, pnl). Returns (z, chance luck alone does this well)."""
+    exp = var = act = 0.0
+    for qty, px, cost, pnl in rows:
+        if not qty or px is None or not (0 < px < 1):
+            continue
+        exp += qty * px - cost
+        var += qty * qty * px * (1 - px)
+        act += pnl or 0
+    if var <= 0:
+        return 0.0, 1.0
+    z = (act - exp) / math.sqrt(var)
+    return z, 1 - _phi(z)
+
+
+def verdict(n, z, p_luck, clv_n, clv_t, roi):
+    if n < 30:
+        return "muted", "too few bets yet"
+    if z <= -2:
+        return "neg", "losing for real (not just bad luck)"
+    clv_ok = clv_n < 20 or clv_t > 1.0
+    if p_luck <= 0.02 and clv_ok and roi > 0:
+        return "pos", "likely a REAL edge"
+    if p_luck <= 0.10 and roi > 0:
+        return "pos", "promising: keep watching"
+    if clv_n >= 30 and clv_t >= 2 and roi <= 0:
+        return "pos", "beats the closing price, results should follow"
+    return "muted", "could be luck either way"
+
+
+def bot_rows(con, label):
+    out = []
+    bots = [r[0] for r in con.execute("SELECT DISTINCT bot FROM paper_positions")]
+    has_close = "close_px" in [r[1] for r in con.execute("PRAGMA table_info(paper_positions)")]
+    for bot in bots:
+        rows = con.execute(
+            "SELECT qty, entry_px, cost, pnl, closed_ts, %s FROM paper_positions WHERE bot=? AND status='closed' "
+            "AND pnl IS NOT NULL AND (exit_why IS NULL OR exit_why NOT LIKE 'cancelled%%') ORDER BY closed_ts"
+            % ("close_px, side" if has_close else "NULL, side"), (bot,)).fetchall()
+        n = len(rows)
+        if not n:
+            continue
+        pnl = sum(r[3] for r in rows)
+        staked = sum(r[2] for r in rows) or 1
+        z, p_luck = luck([(r[0], r[1], r[2], r[3]) for r in rows])
+        half = n // 2
+        first = sum(r[3] for r in rows[:half]) / max(sum(r[2] for r in rows[:half]), 1)
+        second = sum(r[3] for r in rows[half:]) / max(sum(r[2] for r in rows[half:]), 1)
+        clv = [(r[5] - r[1]) * 100 for r in rows if r[5] is not None and r[1] is not None]
+        if has_close:     # open bets that already reached game time count for CLV too
+            clv += [(r[0] - r[1]) * 100 for r in con.execute(
+                "SELECT close_px, entry_px FROM paper_positions WHERE bot=? AND status='open' AND close_px IS NOT NULL",
+                (bot,))]
+        cn = len(clv)
+        cm = sum(clv) / cn if cn else 0.0
+        csd = math.sqrt(sum((c - cm) ** 2 for c in clv) / (cn - 1)) if cn > 1 else 0
+        ct = cm / (csd / math.sqrt(cn)) if csd > 0 else 0.0
+        out.append({"bot": bot, "where": label, "n": n, "won": sum(1 for r in rows if r[3] > 0), "pnl": pnl,
+                    "roi": pnl / staked, "z": z, "p": p_luck, "first": first, "second": second,
+                    "clv_n": cn, "clv": cm, "clv_t": ct})
+    return out
+
+
+def replay(con, days=45):
+    """Re-run the Rise Holder trigger and its variations over saved price jumps (first chance per game)."""
+    import lab
+    rows = con.execute(
+        "SELECT s.ts, s.slug, s.title, s.direction, s.move_cents, s.bid0, s.ask0, s.fee_coef, m.settle, m.last_seen "
+        "FROM signals s JOIN markets m ON m.slug=s.slug WHERE s.ts > ? AND s.kind='line move' "
+        "AND lower(s.category)='sports' AND abs(s.move_cents) >= 5 AND s.ask0 - s.bid0 <= 0.0101 "
+        "AND s.tag NOT LIKE 'jumped to 50c%%' AND m.settle IS NOT NULL ORDER BY s.ts",
+        (time.time() - days * 86400,)).fetchall()
+    taken = defaultdict(set)
+    bets = defaultdict(list)
+    for i, (ts, slug, title, d, mv, bid, ask, coef, settle, last_seen) in enumerate(rows):
+        if i % 500 == 0:
+            time.sleep(0.01)
+        if not title or paper.COIN_FLIP_WORDS.search(title) or not paper.one_game(title):
+            continue
+        left = (last_seen or 0) - ts                     # market disappeared ~ when the game ended
+        if not (3 * 3600 <= left <= 3 * 86400):          # game not started yet, and done within 3 days
+            continue
+        hrs = left / 3600 - 2.5                          # rough hours until the start
+        game = lab.matchup_key(title) or slug
+        base = {"sport": (tags.tag_of(title, slug) or ("Other",))[0], "move": abs(mv),
+                "kind": shadow._market_kind(title), "hrs": hrs}
+        for how in ("follow", "fade"):
+            yes = (d > 0) if how == "follow" else (d < 0)
+            price = ask if yes else 1 - bid
+            if not (0.02 <= price <= 0.98):
+                continue
+            won_px = settle if yes else 1 - settle
+            fee = (coef or 0.11) * price * (1 - price)
+            qty = 10.0 / (price + fee)
+            pnl = qty * won_px - 10.0
+            f = dict(base, price=price)
+            names = ["Rise Holder (replay)"] if how == "follow" else []
+            names += [n for n, h, rule in shadow.VARIANTS if h == how and rule(f)]
+            for nme in names:
+                if game in taken[nme]:
+                    continue                             # one bet per game, like the live bots
+                taken[nme].add(game)
+                bets[nme].append((qty, price, 10.0, pnl))
+    out = []
+    for nme, rs in bets.items():
+        n = len(rs)
+        pnl = sum(r[3] for r in rs)
+        z, p_luck = luck(rs)
+        half = n // 2
+        out.append({"bot": nme, "where": "replay", "n": n, "won": sum(1 for r in rs if r[3] > 0), "pnl": pnl,
+                    "roi": pnl / (10.0 * n), "z": z, "p": p_luck,
+                    "first": sum(r[3] for r in rs[:half]) / max(10.0 * half, 1),
+                    "second": sum(r[3] for r in rs[half:]) / max(10.0 * (n - half), 1),
+                    "clv_n": 0, "clv": 0.0, "clv_t": 0.0})
+    return out, len(rows)
+
+
+def _table(rows, esc, show_clv=True):
+    h = ["<table><tr><th>Bot</th><th class='n'>Finished bets</th><th class='n'>Won</th><th class='n'>Profit</th>"
+         "<th class='n'>Return</th><th class='n'>Chance it's luck</th>",
+         "<th class='n'>CLV (bets)</th>" if show_clv else "",
+         "<th class='n'>Older / newer half</th><th>Verdict</th></tr>"]
+    for r in rows:
+        cls, word = verdict(r["n"], r["z"], r["p"], r["clv_n"], r["clv_t"], r["roi"])
+        h.append("<tr><td>%s</td><td class='n'>%d</td><td class='n'>%.0f%%</td><td class='n %s'>%s$%.2f</td>"
+                 "<td class='n %s'>%+.1f%%</td><td class='n'>%s</td>%s<td class='n'>%+.1f%% / %+.1f%%</td>"
+                 "<td class='%s'><b>%s</b></td></tr>" % (
+                     esc(r["bot"]), r["n"], 100.0 * r["won"] / r["n"], "pos" if r["pnl"] >= 0 else "neg",
+                     "+" if r["pnl"] >= 0 else "-", abs(r["pnl"]), "pos" if r["roi"] >= 0 else "neg", 100 * r["roi"],
+                     ("%.0f%%" % (100 * r["p"])) if r["p"] >= 0.01 else "under 1%",
+                     ("<td class='n'>%s</td>" % ("%+.1fc (%d)" % (r["clv"], r["clv_n"]) if r["clv_n"] else "-"))
+                     if show_clv else "",
+                     100 * r["first"], 100 * r["second"], cls, word))
+    h.append("</table>")
+    return "".join(h)
+
+
+def build(main_path, shadow_path, css, esc):
+    t0 = time.time()
+    con = sqlite3.connect(main_path, timeout=30)
+    try:
+        main = bot_rows(con, "main")
+        rep, n_moves = replay(con)
+    finally:
+        con.close()
+    try:
+        scon = sqlite3.connect(shadow_path, timeout=30)
+        shadow = bot_rows(scon, "test")
+        scon.close()
+    except Exception:
+        shadow = []
+    key = lambda r: (r["p"], -r["roi"])
+    out = ["<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,"
+           "initial-scale=1'><title>Bot Lab - Poly Desk</title><style>%s th.n,td.n{text-align:right}</style>"
+           "</head><body><header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
+           "<a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a>"
+           "<a href='/check'>Self-check</a></nav></header><main>" % css,
+           "<h2>Bot Lab: real edge or luck?</h2>",
+           "<p class='muted'><b>Chance it's luck</b>: if every price had been fair, how often luck alone gives a "
+           "result this good (under 2%% = probably skill). <b>CLV</b>: how many cents better than the price right "
+           "before the game you bought (positive and steady = the pros' sign of a real edge; it fills in as "
+           "games start). <b>Older / newer half</b>: a real edge makes money in both. Built in %.0fs.</p>"
+           % (time.time() - t0)]
+    out.append("<h3>Your bots (live, fake money)</h3>" + _table(sorted(main, key=key), esc))
+    out.append("<h3>🧪 Hidden test bots (live, fake money, not on the Dashboard)</h3>" +
+               (_table(sorted(shadow, key=key), esc) if shadow else
+                "<p class='muted'>No finished bets yet: they started today. The replay below shows how they "
+                "would have done.</p>"))
+    out.append("<h3>🔁 Replay: same ideas re-run on %d saved price jumps</h3><p class='muted'>One bet per game, $10, "
+               "real fees, at the price we saw then (a bit optimistic: someone had to be selling). Compare each test "
+               "bot to the plain Rise Holder row.</p>" % n_moves + _table(sorted(rep, key=key), esc, show_clv=False))
+    out.append("</main></body></html>")
+    return "".join(out)
+
+
+def _worker(main_path, shadow_path, css, esc):
+    try:
+        html = build(main_path, shadow_path, css, esc)
+    except Exception as e:
+        html = "<p>Bot Lab error (tell Claude): %s</p>" % esc(e)
+    _cache.update(t=time.time(), html=html, busy=False)
+
+
+def render(main_path, shadow_path, css, esc):
+    if (time.time() - _cache["t"] > 900 or not _cache["html"]) and not _cache["busy"]:
+        _cache["busy"] = True
+        threading.Thread(target=_worker, args=(main_path, shadow_path, css, esc), daemon=True).start()
+    if not _cache["html"]:
+        return ("<!doctype html><html><head><meta charset='utf-8'><style>%s</style></head><body><main>"
+                "<h2>Bot Lab</h2><p>Grading every bot in the background. Refresh in a minute or two.</p>"
+                "</main></body></html>" % css)
+    return _cache["html"]

@@ -553,6 +553,14 @@ class Lab:
         self.paper = paper.PaperDesk(self.con, cfg)
         self.debug_raw = {}
         self.paper.book_fn = self.book_levels
+        try:      # hidden test bots, fake money only, in their own database
+            import shadow as _shadow
+            self.shadow = _shadow.Shadow(cfg, cfg["db_path"], self.book_levels)
+            self.con.execute("ATTACH DATABASE ? AS shadowdb", (self.shadow.path,))
+            self.shadow_attached = True
+        except Exception as e:
+            log.warning("shadow lab not started: %s", e)
+            self.shadow = None
         import real as _real
         self.paper.on_buy = lambda bot, p, side, title: _real.on_paper_buy(self.con, self.cfg, bot, p, side, title)
         self.event_titles = {}  # market slug -> its event's title
@@ -805,6 +813,8 @@ class Lab:
             "SELECT m.slug, m.settle FROM markets m JOIN paper_positions p ON p.slug=m.slug "
             "WHERE p.status='open' AND m.settle IS NOT NULL")}
         self.paper.update(parsed, t0, self.full_title, self.market_url, settles, self.game_of)
+        if getattr(self, "shadow", None):
+            self.shadow.update(parsed, t0, self.full_title, self.market_url, self.game_of)
         if self.sharp:
             try:
                 self.sharp.refresh(t0)
@@ -997,6 +1007,9 @@ class Lab:
         try:
             self.paper.on_signal(kind, tag, direction, p, t, self.full_title(p["slug"], p["title"]),
                                  self.market_url(p["slug"]), target, self.game_of(p["slug"]), move_c)
+            if getattr(self, "shadow", None):
+                self.shadow.on_signal(kind, tag, direction, p, t, self.full_title(p["slug"], p["title"]),
+                                      self.market_url(p["slug"]), self.game_of(p["slug"]), move_c)
         except Exception:
             log.exception("paper bots failed on a signal")
         return True
@@ -1104,7 +1117,9 @@ class Lab:
         bets = self.con.execute(
             "SELECT m.slug FROM markets m WHERE m.open=0 AND m.settle IS NULL "
             "AND (m.last_settle_check IS NULL OR m.last_settle_check < ?) "
-            "AND (m.slug IN (SELECT slug FROM paper_positions WHERE status='open')"
+            "AND (m.slug IN (SELECT slug FROM paper_positions WHERE status='open')" +
+            ("     OR m.slug IN (SELECT slug FROM shadowdb.paper_positions WHERE status='open')"
+             if getattr(self, "shadow_attached", False) else "") +
             "     OR m.slug IN (SELECT slug FROM paper_positions WHERE exit_why LIKE 'market closed, no result%' "
             "                   AND closed_ts > ?)) LIMIT 80",
             (t - min(gap, 600), t - 14 * 86400)).fetchall()
@@ -1542,7 +1557,7 @@ def render_check(text):
     out = ["<!doctype html><html><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Self-check - Poly Desk</title>",
            "<style>%s</style></head><body>" % CSS,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav></header><main>",
            "<h2 style='display:flex;gap:12px;align-items:center'>Self-check %s</h2>" % verdict,
            "<p class='muted'>Something look off? Press the button and paste it to Claude.</p>",
@@ -1906,7 +1921,7 @@ def render_prices(cfg, query):
            "<meta name='viewport' content='width=device-width,initial-scale=1'>",
            "<title>Poly Desk - Live prices</title>",
            "<style>%s</style></head><body>" % CSS,
-           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a>"
+           "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a>"
            "<a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>"
            "<span class='muted status'>%s open markets &middot; prices from %s</span>"
            "<span class='muted' id='live' style='margin-left:auto'>live</span></header><main>"
@@ -1961,7 +1976,7 @@ def render_dashboard(cfg):
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
                "<title>Poly Desk</title>",
                "<style>%s</style></head><body>" % CSS]
-        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
+        out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
         out.append("<span class='muted status'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>"
                    "<span class='muted' id='live' style='margin-left:auto'>live</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
@@ -2197,6 +2212,16 @@ def make_handler(cfg):
                     body = ("Bot page error (tell Claude): %s" % esc(e)).encode()
                 finally:
                     con.close()
+                ctype = "text/html; charset=utf-8"
+            elif self.path.startswith("/lab"):
+                try:
+                    import grade
+                    sp = cfg["db_path"].replace("lab.db", "shadow.db") if cfg["db_path"].endswith("lab.db") \
+                        else cfg["db_path"] + ".shadow"
+                    body = grade.render(cfg["db_path"], sp, CSS, esc).encode("utf-8")
+                except Exception as e:
+                    log.exception("bot lab page error")
+                    body = ("Bot Lab error (tell Claude): %s" % esc(e)).encode()
                 ctype = "text/html; charset=utf-8"
             elif self.path.startswith("/edge"):
                 con = db_connect(cfg["db_path"])

@@ -127,6 +127,11 @@ HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite
                "Rise Holder", "Dip Holder", "ESPN Odds Picker",
                "CFB Dog Bot", "CBB Home Value Bot", "Injury News Bot", "Fade the Public Bot")
 
+
+def _hold_to_end(bot):
+    """Hold-to-result bots, including every hidden test bot ("Lab: ...")."""
+    return bot in HOLD_TO_END or (bot or "").startswith("Lab: ")
+
 # "more than 221.5", "at least 3", "above 90,000": the number in a ladder question
 LADDER_RE = re.compile(r"\b(more than|at least|above|greater than|higher than)\s+\$?([0-9][0-9,]*(?:\.[0-9]+)?)", re.I)
 LADDER_FLIP = re.compile(r"\b(under|fewer|less than|below|lower than|not)\b", re.I)  # YES would mean the opposite
@@ -248,6 +253,10 @@ class PaperDesk:
             con.execute("UPDATE paper_wallet SET v=(SELECT SUM(v) FROM paper_wallet WHERE k LIKE 'start:%') "
                         "WHERE k='start'")
             con.commit()
+        try:     # closing price (just before the game starts): the fast test of a real edge (CLV)
+            con.execute("ALTER TABLE paper_positions ADD COLUMN close_px REAL")
+        except Exception:
+            pass
         self.last_equity = 0.0
         self.enabled = set(cfg.get("paper_bots", list(BOTS)))
         self.book_fn = None   # set by the lab: slug -> order book
@@ -445,7 +454,7 @@ class PaperDesk:
         if self.holds(bot, p["slug"]) or self.open_count(bot) >= self.cfg.get("paper_max_open_per_bot", 15):
             return False
         cap = self.cfg.get("paper_max_per_game", 2)
-        if bot in HOLD_TO_END and bot not in ("Consistency Checker", "Bundle Bot"):
+        if _hold_to_end(bot) and bot not in ("Consistency Checker", "Bundle Bot"):
             cap = self.cfg.get("hold_max_per_game", 1)   # one bet per game: no stacking one game 7 ways
         if self.game_count(bot, game) >= cap:
             return False  # spread bets out: one game can't sink a bot
@@ -504,7 +513,7 @@ class PaperDesk:
         if bot == "Longshot Fader" and book.get("traded", 0) < self.cfg.get("longshot_min_traded", 100):
             self._skip("longshot: too quiet")
             return False
-        if bot in ("Rise Holder", "Dip Holder", "ESPN Odds Picker") and book.get("traded", 0) < self.cfg.get(
+        if (bot in ("Rise Holder", "Dip Holder", "ESPN Odds Picker") or bot.startswith("Lab: ")) and book.get("traded", 0) < self.cfg.get(
                 "holder_min_traded", 100):
             self._skip("%s: too quiet" % bot.split()[0].lower())
             return False
@@ -514,7 +523,7 @@ class PaperDesk:
         if bot == "Favorites" and book.get("traded", 0) < self.cfg.get("favorites_min_traded", 100):
             self._skip("favorites: too quiet")
             return False
-        if not hold_seconds and bot in HOLD_TO_END and (
+        if not hold_seconds and _hold_to_end(bot) and (
                 real_exit is None or avg_in - real_exit > self.cfg.get("hold_max_gap_cents", 8) / 100.0):
             # Real buyers pay far less than this "price": it's made of a few tiny orders, not a real market
             self._skip("fake price (real buyers pay much less)")
@@ -664,7 +673,7 @@ class PaperDesk:
                     continue
                 seen = self.con.execute("SELECT last_seen FROM markets WHERE slug=?", (pos["slug"],)).fetchone()
                 gone_for = t - seen[0] if seen and seen[0] else 0
-                wait_h = (self.cfg.get("paper_favorites_wait_hours", 48) if pos["bot"] in HOLD_TO_END
+                wait_h = (self.cfg.get("paper_favorites_wait_hours", 48) if _hold_to_end(pos["bot"])
                           else self.cfg.get("paper_stale_hours", 4))
                 if gone_for > wait_h * 3600:
                     # Closed, but no official result yet: sell at the last price we saw
@@ -674,6 +683,11 @@ class PaperDesk:
             if p.get("fee_coef") is not None:
                 coef = p["fee_coef"]
             top = self._mark(p, pos["side"])
+            if pos.get("close_px") is None:      # remember the price right as the game starts (CLV)
+                gs = parse_ts(p.get("game_start"))
+                if gs and gs <= t <= gs + 1800 and p.get("mid"):
+                    close = p["mid"] if pos["side"] == "YES" else 1.0 - p["mid"]
+                    self.con.execute("UPDATE paper_positions SET close_px=? WHERE id=?", (close, pos["id"]))
             # "Worth now" = what real buyers on the order book would pay for the whole
             # position, not the top price (which can be a 0.01-contract crumb)
             sell_px, sell_fees = self.sell_price(pos, top, coef) if self.book_fn else (top, None)

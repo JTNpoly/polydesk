@@ -194,7 +194,7 @@ def build(con, css, esc=str):
            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Edge Finder - Poly Desk</title>",
            "<style>%s th.n,td.n{text-align:right}</style></head><body>" % css,
            "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
-           "<a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/prices'>Live prices</a>"
+           "<a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a><a href='/prices'>Live prices</a>"
            "<a href='/check'>Self-check</a></nav></header><main>",
            "<h2>Edge Finder</h2>",
            "<p class='muted'>Replays everything saved (%d price moves, %d price photos) against how each market "
@@ -238,7 +238,7 @@ def render(con, css, live_js="", esc=str, db_path=None):
         _cache["busy"] = True
         threading.Thread(target=_worker, args=(db_path, css, esc), daemon=True).start()
     body = _cache["html"] or ("<!doctype html><html><head><meta charset='utf-8'><style>%s</style></head><body>"
-                              "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/edge'>Edge Finder</a>"
+                              "<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a>"
                               "</nav></header><main><h2>Edge Finder</h2><p>Crunching the numbers in the background. "
                               "This takes a few minutes after a restart: come back and refresh in 5 minutes. "
                               "The rest of the site keeps working meanwhile.</p></main>" % css)
