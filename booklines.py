@@ -39,12 +39,28 @@ def _key():
 
 
 def _get(key, path, params=None):
+    """One SharpAPI call with a hard 40-second limit (a stuck answer must never freeze the sweep)."""
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(url, headers={"X-API-Key": key, "User-Agent": "PolyDesk/1.0",
                                                "Accept": "application/json"})
     STATE["calls"] += 1
-    with urllib.request.urlopen(req, timeout=25) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+    box = {}
+
+    def run():
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                box["ok"] = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as e:      # noqa: BLE001
+            box["err"] = e
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(40)
+    if th.is_alive():
+        raise TimeoutError("SharpAPI didn't answer within 40 seconds")
+    if "err" in box:
+        raise box["err"]
+    return box["ok"]
 
 
 def _ts(x):
@@ -83,6 +99,7 @@ def sweep(key, con):
     seen = set()
     cursor = None
     for page in range(MAX_PAGES):
+        STATE["page"] = page + 1
         params = {"market": "main", "is_live": "false", "limit": 200, "sort": "event_start_time"}
         if cursor:
             params["cursor"] = cursor
@@ -124,6 +141,7 @@ def _loop(cfg):
     con = sqlite3.connect(db_path(cfg), timeout=30)
     _setup(con)
     while True:
+        STATE["sweep_started"] = time.time()
         key = _key()
         if not key:
             STATE.update(ok=False, error="no key yet (sharpapi_key.txt)")

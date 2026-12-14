@@ -258,11 +258,15 @@ def self_check(cfg, db_connect):
             import booklines
             bs = booklines.status()
             if bs.get("ok"):
-                add("ok", "SharpAPI (free sportsbook lines)", "%d game lines saved last sweep, %d calls so far, "
-                    "%d leagues: %s" % (bs["rows"], bs["calls"], len(bs["leagues"]),
+                add("ok", "SharpAPI (free sportsbook lines)", "last sweep %.0f min ago: %d game lines saved, %d calls so far, "
+                    "%d leagues: %s" % ((time.time() - bs["last"]) / 60, bs["rows"], bs["calls"], len(bs["leagues"]),
                                          ", ".join(bs["leagues"][:40]) or "-"))
             else:
-                add("warn", "SharpAPI (free sportsbook lines)", bs.get("error") or "not running")
+                extra = ""
+                if bs.get("sweep_started"):
+                    extra = " (page %s, running %.0f min, %d calls so far)" % (
+                        bs.get("page", "?"), (time.time() - bs["sweep_started"]) / 60, bs.get("calls", 0))
+                add("warn", "SharpAPI (free sportsbook lines)", (bs.get("error") or "not running") + extra)
         except Exception:
             pass
         try:

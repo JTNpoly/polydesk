@@ -105,6 +105,11 @@ def check_account():
                 except (TypeError, ValueError):
                     continue
         out["cash"] = cash
+        try:
+            bp = (bals[0] or {}).get("buyingPower") if isinstance(bals, list) and bals else None
+            out["free"] = float(bp) if bp is not None else None     # what's actually free to bet with
+        except (TypeError, ValueError, AttributeError):
+            out["free"] = None
     except Exception as e:
         msg = str(e)
         out["why"] = "Polymarket said no: %s" % (msg[:160] if "secret" not in msg.lower() else "key rejected")
@@ -173,10 +178,11 @@ def _client():
 
 
 def _cash(client):
+    """Money free to bet with right now (buying power), not counting money tied up in other bets."""
     data = _as_dict(_timed(_find(client, "account", "balances")))
     bals = data.get("balances") if isinstance(data, dict) else None
     b = bals[0] if isinstance(bals, list) and bals and isinstance(bals[0], dict) else {}
-    for k in ("currentBalance", "balance", "cash", "buyingPower", "availableBalance"):
+    for k in ("buyingPower", "availableBalance", "currentBalance", "balance", "cash"):
         v = b.get(k)
         if isinstance(v, dict):
             v = v.get("value")
@@ -337,8 +343,10 @@ def dashboard_card(con, token, esc):
            "<div class='k'>Real money: Rise Holder only · $2.50 per bet</div>",
            "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
                                                                  "off": "OFF"}.get(md, md)),
-           "<div style='font-size:15px;margin:4px 0'>Polymarket cash: <b>%s</b>%s</div>" % (
+           "<div style='font-size:15px;margin:4px 0'>Polymarket cash: <b>%s</b>%s%s</div>" % (
                ("$%.2f" % cash) if cash is not None else esc(ra.get("why") or "not checked yet"),
+               (" · <b>$%.2f free to bet</b> ($%.2f tied up in a bet)" % (ra["free"], cash - ra["free"]))
+               if (ra.get("free") is not None and cash is not None and cash - ra["free"] > 0.05) else "",
                (" <span class='muted' style='font-size:12px'>(checked %.0f min ago)</span>" % age)
                if age is not None else ""),
            "<div class='muted' style='font-size:13px'>The bot's real bets: %d finished (%d won), %d still open · "
@@ -347,10 +355,11 @@ def dashboard_card(con, token, esc):
                " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
            "<div class='muted' style='font-size:12px'>Only counts bets this bot placed. Bets you place yourself on "
            "Polymarket aren't included here.</div>",
-           ("<div style='color:#d4a72c;font-size:13px;margin-top:4px'><b>Cash is under $%.2f, so the bot can't place "
+           ("<div style='color:#d4a72c;font-size:13px;margin-top:4px'><b>Free cash is under $%.2f, so the bot can't place "
             "a real bet.</b> Nothing will happen until money is added.%s</div>" % (
                 stake, " Tip: press Off so it stops trying." if md == "live" else ""))
-           if (cash is not None and cash < stake and md != "off") else "",
+           if ((ra.get("free") if ra.get("free") is not None else cash) is not None
+               and (ra.get("free") if ra.get("free") is not None else cash) < stake and md != "off") else "",
            "<div style='margin:8px 0'>%s%s%s</div>" % (btn("practice", "Practice"), btn("live", "&#9888; Go LIVE"),
                                                       btn("off", "Off"))]
     if rows:
