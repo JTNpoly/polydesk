@@ -240,6 +240,21 @@ def self_check(cfg, db_connect):
         except Exception:
             add("warn", "New ESPN bots", "no report yet (wait one scan after a restart)")
         try:
+            import sqlite3 as _sq
+            sp = cfg["db_path"].replace("lab.db", "shadow.db") if cfg["db_path"].endswith("lab.db") \
+                else cfg["db_path"] + ".shadow"
+            scon = _sq.connect(sp, timeout=10)
+            o, f, day = scon.execute(
+                "SELECT SUM(status='open'), SUM(status='closed'), SUM(opened_ts > ?) FROM paper_positions",
+                (time.time() - 86400,)).fetchone()
+            lv = scon.execute("SELECT COUNT(*) FROM paper_positions WHERE bot LIKE 'Lab: LIVE%'").fetchone()[0]
+            scon.close()
+            add("ok" if (o or f) else "warn", "Hidden test bots",
+                "%d bets open, %d finished, %d placed in the last day (%d by the in-game LIVE ones)" % (
+                    o or 0, f or 0, day or 0, lv or 0))
+        except Exception as e:
+            add("warn", "Hidden test bots", "couldn't read them: %s" % str(e)[:100])
+        try:
             import booklines
             bs = booklines.status()
             if bs.get("ok"):

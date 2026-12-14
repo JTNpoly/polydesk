@@ -177,6 +177,14 @@ def replay(con, days=30):
     return out, n_moves
 
 
+def _replay_word(cls, word):
+    if "REAL" in word:
+        return "pos", "promising in replay: test live"
+    if "watching" in word:
+        return "muted", "maybe: test live"
+    return cls, word
+
+
 def _table(rows, esc, show_clv=True):
     h = ["<table><tr><th>Bot</th><th class='n'>Finished bets</th><th class='n'>Won</th><th class='n'>Profit</th>"
          "<th class='n'>Return</th><th class='n'>Chance it's luck</th>",
@@ -184,6 +192,8 @@ def _table(rows, esc, show_clv=True):
          "<th class='n'>Older / newer half</th><th>Verdict</th></tr>"]
     for r in rows:
         cls, word = verdict(r["n"], r["z"], r["p"], r["clv_n"], r["clv_t"], r["roi"])
+        if r["where"] == "replay":
+            cls, word = _replay_word(cls, word)
         h.append("<tr><td>%s</td><td class='n'>%d</td><td class='n'>%.0f%%</td><td class='n %s'>%s$%.2f</td>"
                  "<td class='n %s'>%+.1f%%</td><td class='n'>%s</td>%s<td class='n'>%+.1f%% / %+.1f%%</td>"
                  "<td class='%s'><b>%s</b></td></tr>" % (
@@ -200,19 +210,22 @@ def _table(rows, esc, show_clv=True):
     return "".join(h)
 
 
-def top_picks(rows, esc):
+def top_picks(rows, esc, replay_rows=()):
     """Plain-words box: which bots look most promising, judged strictly (with ~80 bots, some get lucky)."""
     def ok_halves(r):
         return r["first"] > 0 and r["second"] > 0
     def price_ok(r):           # if we have CLV or sportsbook data, it must not be negative
         bad = (r.get("clv_n", 0) >= 10 and r["clv"] < 0) or (r.get("book_n", 0) >= 10 and r.get("book", 0) < 0)
         return not bad
+    rows = [r for r in rows if r["where"] != "replay"]      # only bets made with real order books count
     strong = [r for r in rows if r["n"] >= 50 and r["p"] < 0.01 and r["pnl"] > 0 and ok_halves(r) and price_ok(r)]
     watch = [r for r in rows if r not in strong and r["n"] >= 20 and r["p"] < 0.15 and r["pnl"] > 0
              and ok_halves(r) and price_ok(r)]
     strong.sort(key=lambda r: r["p"])
     watch.sort(key=lambda r: r["p"])
     picks = [("Looking real", r) for r in strong[:3]] + [("Worth watching", r) for r in watch[:3 - min(3, len(strong))]]
+    ideas = [r for r in replay_rows if r["n"] >= 50 and r["p"] < 0.01 and r["first"] > 0 and r["second"] > 0]
+    ideas.sort(key=lambda r: r["p"])
     out = ["<div class='card' style='margin:12px 0;border-left:4px solid #2da44e'><div class='k'>Top picks right now</div>"]
     if not picks:
         out.append("<p style='margin:6px 0'>No bot has earned a spot yet. That's normal early on: a bot needs about "
@@ -233,6 +246,9 @@ def top_picks(rows, esc):
                            ("%.0f%%" % (100 * r["p"])) if r["p"] >= 0.01 else "under 1%",
                            (", " + ", ".join(extra)) if extra else ""))
         out.append("</ol>")
+    if ideas:
+        out.append("<p style='margin:8px 0 2px'><b>Ideas to test live</b> (good in the replay, not proven with real "
+                   "order books yet): %s</p>" % ", ".join(esc(r["bot"].replace("Lab: ", "")) for r in ideas[:5]))
     out.append("<p class='muted' style='font-size:12px;margin:4px 0 0'>Strict on purpose: with this many bots, a few "
                "will look great by luck. Real money only after a bot stays here for 100+ bets.</p></div>")
     return "".join(out)
@@ -274,7 +290,7 @@ def build(main_path, shadow_path, css, esc):
     out.append("<p class='muted'><b>Books say</b>: for \"who wins\" bets, how many cents cheaper the bot bought "
                "than DraftKings and FanDuel's fair price right before the game (vig removed; free SharpAPI). "
                "Positive = the bot got a better price than the sportsbooks thought fair. Fills in as games start.</p>")
-    out.append(top_picks(main + shadow + rep, esc))
+    out.append(top_picks(main + shadow, esc, rep))
     out.append("<h3>Your bots (live, fake money)</h3>" + _table(sorted(main, key=key), esc))
     out.append("<h3>🧪 Hidden test bots (live, fake money, not on the Dashboard)</h3>" +
                (_table(sorted(shadow, key=key), esc) if shadow else
