@@ -22,7 +22,11 @@ import paper
 import shadow
 import tags
 
-_cache = {"t": 0, "html": "", "busy": False}
+_cache = {"t": 0, "html": "", "busy": False, "stage": "", "started": 0, "rows": 0}
+
+
+def _stage(s):
+    _cache["stage"] = s
 
 
 def _phi(z):
@@ -131,6 +135,7 @@ def replay(con, days=30):
     for i, (ts, slug, title, d, mv, bid, ask, coef, settle, last_seen) in enumerate(rows):
         n_moves += 1
         if i % 500 == 0:
+            _cache["rows"] = n_moves
             time.sleep(0.01)
         if not title or paper.COIN_FLIP_WORDS.search(title) or not paper.one_game(title):
             continue
@@ -239,11 +244,14 @@ def build(main_path, shadow_path, css, esc):
     bcon = sqlite3.connect(bpath, timeout=30) if os.path.exists(bpath) else None
     con = sqlite3.connect(main_path, timeout=30)
     try:
+        _stage("grading your bots")
         main = bot_rows(con, "main", bcon)
+        _stage("replaying saved price jumps")
         rep, n_moves = replay(con)
     finally:
         con.close()
     try:
+        _stage("grading the hidden test bots")
         scon = sqlite3.connect(shadow_path, timeout=30)
         shadow = bot_rows(scon, "test", bcon)
         scon.close()
@@ -279,20 +287,47 @@ def build(main_path, shadow_path, css, esc):
     return "".join(out)
 
 
+def _disk(main_path):
+    return os.path.join(os.path.dirname(os.path.abspath(main_path)), "botlab_cache.html")
+
+
 def _worker(main_path, shadow_path, css, esc):
     try:
         html = build(main_path, shadow_path, css, esc)
+        try:
+            with open(_disk(main_path), "w") as f:      # survives restarts: no more waiting after an update
+                f.write(html)
+        except Exception:
+            pass
     except Exception as e:
         html = "<p>Bot Lab error (tell Claude): %s</p>" % esc(e)
-    _cache.update(t=time.time(), html=html, busy=False)
+    _cache.update(t=time.time(), html=html, busy=False, stage="")
 
 
 def render(main_path, shadow_path, css, esc):
-    if (time.time() - _cache["t"] > 900 or not _cache["html"]) and not _cache["busy"]:
-        _cache["busy"] = True
+    now = time.time()
+    if _cache["busy"] and now - _cache["started"] > 1800:
+        _cache["busy"] = False                           # a grading run that died: start a new one
+    if (now - _cache["t"] > 900 or not _cache["html"]) and not _cache["busy"]:
+        _cache.update(busy=True, started=now, stage="starting", rows=0)
         threading.Thread(target=_worker, args=(main_path, shadow_path, css, esc), daemon=True).start()
     if not _cache["html"]:
-        return ("<!doctype html><html><head><meta charset='utf-8'><style>%s</style></head><body><main>"
-                "<h2>Bot Lab</h2><p>Grading every bot in the background. Refresh in a minute or two.</p>"
-                "</main></body></html>" % css)
+        try:
+            p = _disk(main_path)
+            if now - os.path.getmtime(p) < 12 * 3600:
+                with open(p) as f:
+                    old = f.read()
+                note = ("<div class='card' style='margin:10px 0'>Showing the last report card (from %.0f min ago) "
+                        "while a fresh one is built. Step now: %s.</div>" % (
+                            (now - os.path.getmtime(p)) / 60, esc(_cache["stage"] or "starting")))
+                return old.replace("<main>", "<main>" + note, 1)
+        except Exception:
+            pass
+        return ("<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='refresh' content='30'>"
+                "<style>%s</style></head><body><main>"
+                "<h2>Bot Lab</h2><p>Grading every bot in the background. This page refreshes itself.</p>"
+                "<p class='muted'>Step now: <b>%s</b> · running %.0f min · %d saved price jumps read so far</p>"
+                "</main></body></html>" % (css, esc(_cache["stage"] or "starting"),
+                                           (now - _cache["started"]) / 60 if _cache["started"] else 0,
+                                           _cache["rows"]))
     return _cache["html"]
