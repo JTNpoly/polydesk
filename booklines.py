@@ -155,20 +155,34 @@ def _words(name):
     return {w for w in re.findall(r"[a-z]+", (name or "").lower()) if len(w) > 3}
 
 
+_games_cache = {"t": 0, "games": []}
+
+
+def _all_games(bcon):
+    """Load every saved game once (cached 10 min) instead of once per bet: keeps the site fast."""
+    if time.time() - _games_cache["t"] < 600 and _games_cache["games"]:
+        return _games_cache["games"]
+    games = {}
+    for ev, book, home, away, side, prob, start in bcon.execute(
+            "SELECT event_id, book, home, away, side, prob, start_ts FROM lines"):
+        g = games.setdefault(ev, {"home": home, "away": away, "start": start, "books": {},
+                                  "hw": _words(home), "aw": _words(away)})
+        g["books"].setdefault(book, {})[side] = prob
+    _games_cache.update(t=time.time(), games=sorted(games.values(), key=lambda g: g["start"]))
+    return _games_cache["games"]
+
+
 def fair_price(bcon, title, team, opened_ts):
     """No-vig chance (0-1) the books gave `team` at the close, averaged over books; None if not found."""
-    t = (title or "").lower()
     tw = _words(team)
     if not tw:
         return None
-    rows = bcon.execute("SELECT event_id, book, home, away, side, prob FROM lines WHERE start_ts BETWEEN ? AND ?",
-                        (opened_ts - 3600, opened_ts + 4 * 86400)).fetchall()
-    games = {}
-    for ev, book, home, away, side, prob in rows:
-        games.setdefault(ev, {"home": home, "away": away, "books": {}})["books"].setdefault(book, {})[side] = prob
-    for g in games.values():
-        hw, aw = _words(g["home"]), _words(g["away"])
-        if not (hw & set(re.findall(r"[a-z]+", t)) and aw & set(re.findall(r"[a-z]+", t))):
+    tset = set(re.findall(r"[a-z]+", (title or "").lower()))
+    for g in _all_games(bcon):
+        if not (opened_ts - 3600 <= g["start"] <= opened_ts + 4 * 86400):
+            continue
+        hw, aw = g["hw"], g["aw"]
+        if not (hw & tset and aw & tset):
             continue                                    # both teams must be in the Polymarket title
         if tw & hw and not tw & aw:
             mine = "home"
