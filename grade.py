@@ -116,7 +116,7 @@ def bot_rows(con, label, bcon=None):
     return out
 
 
-def replay(con, days=45):
+def replay(con, days=30):
     """Re-run the Rise Holder trigger and its variations over saved price jumps (first chance per game)."""
     import lab
     rows = con.execute(
@@ -124,10 +124,12 @@ def replay(con, days=45):
         "FROM signals s JOIN markets m ON m.slug=s.slug WHERE s.ts > ? AND s.kind='line move' "
         "AND lower(s.category)='sports' AND abs(s.move_cents) >= 5 AND s.ask0 - s.bid0 <= 0.0101 "
         "AND s.tag NOT LIKE 'jumped to 50c%%' AND m.settle IS NOT NULL ORDER BY s.ts",
-        (time.time() - days * 86400,)).fetchall()
+        (time.time() - days * 86400,))            # read one row at a time: a full list used too much memory
     taken = defaultdict(set)
     bets = defaultdict(list)
+    n_moves = 0
     for i, (ts, slug, title, d, mv, bid, ask, coef, settle, last_seen) in enumerate(rows):
+        n_moves += 1
         if i % 500 == 0:
             time.sleep(0.01)
         if not title or paper.COIN_FLIP_WORDS.search(title) or not paper.one_game(title):
@@ -167,7 +169,7 @@ def replay(con, days=45):
                     "first": sum(r[3] for r in rs[:half]) / max(10.0 * half, 1),
                     "second": sum(r[3] for r in rs[half:]) / max(10.0 * (n - half), 1),
                     "clv_n": 0, "clv": 0.0, "clv_t": 0.0})
-    return out, len(rows)
+    return out, n_moves
 
 
 def _table(rows, esc, show_clv=True):
