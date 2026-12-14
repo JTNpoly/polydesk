@@ -123,10 +123,10 @@ def line_chart(points, now_pct, start_money=0.0):
 <svg id='pnlchart' viewBox='0 0 %d %d' width='100%%' role='img' aria-label='P&amp;L percent over time'>
 %s%s
 <path d='%s' fill='none' stroke='%s' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'/>
-<circle cx='%.1f' cy='%.1f' r='4' fill='%s' stroke='#14263A' stroke-width='2'/>
-<text x='%.1f' y='%.1f' fill='#E9EEF3' font-size='13' font-weight='600' text-anchor='end' stroke='#14263A' stroke-width='5' paint-order='stroke'>now %+.1f%%</text>
+<circle cx='%.1f' cy='%.1f' r='4' fill='%s' stroke='#161E27' stroke-width='2'/>
+<text x='%.1f' y='%.1f' fill='#E9EEF3' font-size='13' font-weight='600' text-anchor='end' stroke='#161E27' stroke-width='5' paint-order='stroke'>now %+.1f%%</text>
 <line id='xh' y1='%d' y2='%d' stroke='#9c9c9c' stroke-width='1' visibility='hidden'/>
-<circle id='xd' r='5' fill='%s' stroke='#14263A' stroke-width='2' visibility='hidden'/>
+<circle id='xd' r='5' fill='%s' stroke='#161E27' stroke-width='2' visibility='hidden'/>
 <rect x='%d' y='%d' width='%d' height='%d' fill='transparent' id='hit'/>
 </svg>
 <div id='tip' style='position:absolute;display:none;background:#1B3049;border:1px solid #2c4666;border-radius:6px;
