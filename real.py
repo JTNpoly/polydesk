@@ -229,7 +229,8 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                     st["start_value"] = value                 # where the real account started
                 if st.get("day") != today:
                     st["day"], st["day_start"] = today, value
-                if value <= st["start_value"] * cfg.get("real_stop_fraction", 0.5):
+                if cfg.get("real_stop_fraction", 0.5) > 0 and \
+                        value <= st["start_value"] * cfg.get("real_stop_fraction", 0.5):
                     st["stopped"] = True
                     _set(con, real_state=json.dumps(st), real_mode="off")
                     _log(con, md, slug, title, side, 0, 0, 0, "STOPPED", None,
@@ -306,7 +307,7 @@ def dashboard_card(con, token, esc):
         if not token or m == md:
             return ""
         confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $2.50 per bet, "
-                   "max 15 open, stops at half the account.')\"" if m == "live" else "")
+                   "max 15 open, bets until the cash runs out.')\"" if m == "live" else "")
         return ("<form method='post' action='/realmode' style='display:inline;margin-right:6px'>"
                 "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
                 "<button class='sw %s'%s>%s</button></form>" % (m, token, "on" if m != "off" else "off", confirm, label))

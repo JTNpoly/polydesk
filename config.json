@@ -43,5 +43,6 @@
   "real_stake_dollars": 2.5,
   "real_bots": [
     "Rise Holder"
-  ]
+  ],
+  "real_stop_fraction": 0
 }
