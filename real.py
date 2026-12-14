@@ -237,7 +237,8 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                          "account fell to half of $%.2f: real betting turned OFF for good" % st["start_value"],
                          bot=bot)
                     return
-                if value < st["day_start"] * (1 - cfg.get("real_daily_stop", 0.15)):
+                if cfg.get("real_daily_stop", 0.15) > 0 and \
+                        value < st["day_start"] * (1 - cfg.get("real_daily_stop", 0.15)):
                     _set(con, real_state=json.dumps(st))
                     _log(con, md, slug, title, side, 0, 0, 0, "skipped", None, "down 15% today: resting until tomorrow", bot=bot)
                     return
