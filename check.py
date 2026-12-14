@@ -240,6 +240,16 @@ def self_check(cfg, db_connect):
         except Exception:
             add("warn", "New ESPN bots", "no report yet (wait one scan after a restart)")
         try:
+            import booklines
+            bs = booklines.status()
+            if bs.get("ok"):
+                add("ok", "SharpAPI (free sportsbook lines)", "%d game lines saved last sweep, %d calls so far, "
+                    "leagues: %s" % (bs["rows"], bs["calls"], ", ".join(bs["leagues"]) or "-"))
+            else:
+                add("warn", "SharpAPI (free sportsbook lines)", bs.get("error") or "not running")
+        except Exception:
+            pass
+        try:
             tv = json.loads(con.execute("SELECT v FROM status WHERE k='torvik'").fetchone()[0])
             if tv.get("teams"):
                 add("ok", "T-Rank (free CBB ratings)", "%d teams, season %s, read %.1f h ago" % (

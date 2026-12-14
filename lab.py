@@ -2342,6 +2342,11 @@ def cmd_run(cfg):
     server = ThreadingHTTPServer(("0.0.0.0", int(cfg["dashboard_port"])), make_handler(cfg))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log.info("dashboard on port %s", cfg["dashboard_port"])
+    try:
+        import booklines
+        booklines.start(cfg)          # free SharpAPI closing lines for the Bot Lab
+    except Exception:
+        log.exception("SharpAPI helper did not start")
     lab = Lab(cfg)
     ALIVE["t"] = time.time()
     threading.Thread(target=_watchdog, daemon=True).start()

@@ -11,6 +11,8 @@ Plus a REPLAY: the Rise Holder trigger and every test variation re-run over the 
 last weeks (assumes we could buy at the price seen, so it's a bit optimistic).
 """
 import math
+import re
+import os
 import sqlite3
 import threading
 import time
@@ -57,7 +59,29 @@ def verdict(n, z, p_luck, clv_n, clv_t, roi):
     return "muted", "could be luck either way"
 
 
-def bot_rows(con, label):
+def _book_edges(con, bcon, bot):
+    """Cents the sportsbooks' fair price (no vig, at the close) was above what the bot paid, for 'who wins' bets."""
+    if bcon is None:
+        return []
+    import betsum
+    import booklines
+    out = []
+    for title, side, px, opened in con.execute(
+            "SELECT title, side, entry_px, opened_ts FROM paper_positions WHERE bot=? AND entry_px IS NOT NULL "
+            "AND (exit_why IS NULL OR exit_why NOT LIKE 'cancelled%%')", (bot,)):
+        m = re.match(r"^(.+) to win$", betsum.summary(title, side) or "")
+        if not m or not opened:
+            continue
+        try:
+            fair = booklines.fair_price(bcon, title, m.group(1), opened)
+        except Exception:
+            fair = None
+        if fair is not None:
+            out.append((fair - px) * 100)
+    return out
+
+
+def bot_rows(con, label, bcon=None):
     out = []
     bots = [r[0] for r in con.execute("SELECT DISTINCT bot FROM paper_positions")]
     has_close = "close_px" in [r[1] for r in con.execute("PRAGMA table_info(paper_positions)")]
@@ -84,7 +108,9 @@ def bot_rows(con, label):
         cm = sum(clv) / cn if cn else 0.0
         csd = math.sqrt(sum((c - cm) ** 2 for c in clv) / (cn - 1)) if cn > 1 else 0
         ct = cm / (csd / math.sqrt(cn)) if csd > 0 else 0.0
-        out.append({"bot": bot, "where": label, "n": n, "won": sum(1 for r in rows if r[3] > 0), "pnl": pnl,
+        be = _book_edges(con, bcon, bot)
+        out.append({"book_n": len(be), "book": sum(be) / len(be) if be else 0.0,
+                    "bot": bot, "where": label, "n": n, "won": sum(1 for r in rows if r[3] > 0), "pnl": pnl,
                     "roi": pnl / staked, "z": z, "p": p_luck, "first": first, "second": second,
                     "clv_n": cn, "clv": cm, "clv_t": ct})
     return out
@@ -147,7 +173,7 @@ def replay(con, days=45):
 def _table(rows, esc, show_clv=True):
     h = ["<table><tr><th>Bot</th><th class='n'>Finished bets</th><th class='n'>Won</th><th class='n'>Profit</th>"
          "<th class='n'>Return</th><th class='n'>Chance it's luck</th>",
-         "<th class='n'>CLV (bets)</th>" if show_clv else "",
+         "<th class='n'>CLV (bets)</th><th class='n'>Books say (bets)</th>" if show_clv else "",
          "<th class='n'>Older / newer half</th><th>Verdict</th></tr>"]
     for r in rows:
         cls, word = verdict(r["n"], r["z"], r["p"], r["clv_n"], r["clv_t"], r["roi"])
@@ -157,7 +183,10 @@ def _table(rows, esc, show_clv=True):
                      esc(r["bot"]), r["n"], 100.0 * r["won"] / r["n"], "pos" if r["pnl"] >= 0 else "neg",
                      "+" if r["pnl"] >= 0 else "-", abs(r["pnl"]), "pos" if r["roi"] >= 0 else "neg", 100 * r["roi"],
                      ("%.0f%%" % (100 * r["p"])) if r["p"] >= 0.01 else "under 1%",
-                     ("<td class='n'>%s</td>" % ("%+.1fc (%d)" % (r["clv"], r["clv_n"]) if r["clv_n"] else "-"))
+                     ("<td class='n'>%s</td><td class='n %s'>%s</td>" % (
+                         "%+.1fc (%d)" % (r["clv"], r["clv_n"]) if r["clv_n"] else "-",
+                         ("pos" if r.get("book", 0) >= 0 else "neg") if r.get("book_n") else "",
+                         "%+.1fc (%d)" % (r["book"], r["book_n"]) if r.get("book_n") else "-"))
                      if show_clv else "",
                      100 * r["first"], 100 * r["second"], cls, word))
     h.append("</table>")
@@ -166,15 +195,17 @@ def _table(rows, esc, show_clv=True):
 
 def build(main_path, shadow_path, css, esc):
     t0 = time.time()
+    bpath = os.path.join(os.path.dirname(os.path.abspath(main_path)), "books.db")
+    bcon = sqlite3.connect(bpath, timeout=30) if os.path.exists(bpath) else None
     con = sqlite3.connect(main_path, timeout=30)
     try:
-        main = bot_rows(con, "main")
+        main = bot_rows(con, "main", bcon)
         rep, n_moves = replay(con)
     finally:
         con.close()
     try:
         scon = sqlite3.connect(shadow_path, timeout=30)
-        shadow = bot_rows(scon, "test")
+        shadow = bot_rows(scon, "test", bcon)
         scon.close()
     except Exception:
         shadow = []
@@ -190,6 +221,11 @@ def build(main_path, shadow_path, css, esc):
            "before the game you bought (positive and steady = the pros' sign of a real edge; it fills in as "
            "games start). <b>Older / newer half</b>: a real edge makes money in both. Built in %.0fs.</p>"
            % (time.time() - t0)]
+    if bcon is not None:
+        bcon.close()
+    out.append("<p class='muted'><b>Books say</b>: for \"who wins\" bets, how many cents cheaper the bot bought "
+               "than DraftKings and FanDuel's fair price right before the game (vig removed; free SharpAPI). "
+               "Positive = the bot got a better price than the sportsbooks thought fair. Fills in as games start.</p>")
     out.append("<h3>Your bots (live, fake money)</h3>" + _table(sorted(main, key=key), esc))
     out.append("<h3>🧪 Hidden test bots (live, fake money, not on the Dashboard)</h3>" +
                (_table(sorted(shadow, key=key), esc) if shadow else
