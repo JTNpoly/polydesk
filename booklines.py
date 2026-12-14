@@ -1,6 +1,7 @@
 """
 Free add-on: SharpAPI (free plan: DraftKings + FanDuel, pre-game odds, 60s delay, 12 requests a minute).
-A background helper saves each game's moneyline from both books into books.db every 10 minutes until the
+Covers NBA, college hoops, NFL, college football, NHL, plus soccer, UFC/MMA, tennis and rugby leagues the
+free plan offers. A background helper saves each game's moneyline from both books into books.db every 10 minutes until the
 game starts. The last price saved before the start = the "closing line" the pros grade bets against.
 The Bot Lab uses it to ask: did each bot buy cheaper than what the sportsbooks thought was fair?
 The key lives only in sharpapi_key.txt on the server (never in GitHub, never in the chat).
@@ -22,7 +23,7 @@ KEY_FILE = os.path.join(HERE, "sharpapi_key.txt")
 BASE = "https://api.sharpapi.io/api/v1"
 WANTED = {"nba": "NBA", "ncaab": "College basketball", "ncaamb": "College basketball", "cbb": "College basketball",
           "nfl": "NFL", "ncaaf": "College football", "cfb": "College football", "nhl": "NHL"}
-FALLBACK = ["nba", "ncaab", "nfl", "ncaaf", "nhl"]
+FALLBACK = ["nba", "ncaab", "nfl", "ncaaf", "nhl", "ufc", "epl", "mls", "ucl", "atp", "wta"]
 EVERY = 600            # one sweep every 10 minutes
 GAP = 6                # 6 s between calls = 10 a minute, under the free 12
 STATE = {"ok": False, "error": "not started", "last": 0, "rows": 0, "calls": 0, "leagues": [], "since": 0}
@@ -62,22 +63,42 @@ def _ts(x):
         return None
 
 
-def _strings(obj, out):
+EXTRA_SPORTS = ("soccer", "football_soccer", "mma", "ufc", "tennis", "rugby")
+EXTRA_SLUGS = ("ufc", "mma", "epl", "mls", "laliga", "la-liga", "bundesliga", "serie", "ligue", "ucl", "champions",
+               "europa", "atp", "wta", "tennis", "rugby", "premiership", "six-nations", "super-rugby", "nrl")
+MAX_LEAGUES = 25
+
+
+def _league_objs(obj, out):
+    """Every dict that looks like a league: has a slug/id/key, maybe a sport."""
     if isinstance(obj, dict):
-        for k, v in obj.items():
-            if k in ("slug", "id", "key", "league", "code") and isinstance(v, str):
-                out.add(v.lower())
-            _strings(v, out)
+        slug = next((obj[k] for k in ("slug", "key", "id", "code") if isinstance(obj.get(k), str)), None)
+        if slug:
+            sp = obj.get("sport") or obj.get("sport_slug") or ""
+            if isinstance(sp, dict):
+                sp = sp.get("slug") or sp.get("name") or ""
+            out.append((slug.lower(), str(sp).lower()))
+        for v in obj.values():
+            _league_objs(v, out)
     elif isinstance(obj, list):
         for v in obj:
-            _strings(v, out)
+            _league_objs(v, out)
+
+
+def _wanted(slug, sport):
+    if slug in WANTED:
+        return 0
+    if any(x in sport for x in EXTRA_SPORTS) or any(x in slug for x in EXTRA_SLUGS):
+        return 1
+    return None
 
 
 def _leagues(key):
     try:
-        found = set()
-        _strings(_get(key, "/leagues"), found)
-        pick = [s for s in found if s in WANTED]
+        found = []
+        _league_objs(_get(key, "/leagues"), found)
+        pick = sorted({(w, sl) for sl, sp in found for w in [_wanted(sl, sp)] if w is not None})
+        pick = [sl for _w, sl in pick][:MAX_LEAGUES]      # US leagues first, then soccer / UFC / tennis / rugby
         return pick or FALLBACK
     except Exception:
         return FALLBACK
@@ -123,7 +144,7 @@ def sweep(key, con):
                 if prob is None and r.get("odds_decimal"):
                     prob = 1.0 / float(r["odds_decimal"])
                 side = (r.get("team_side") or "").lower()
-                if not start or start <= now or prob is None or side not in ("home", "away"):
+                if not start or start <= now or prob is None or side not in ("home", "away", "draw"):
                     continue
                 con.execute("INSERT OR REPLACE INTO lines VALUES (?,?,?,?,?,?,?,?,?,?)", (
                     str(r.get("event_id")), str(r.get("sportsbook")), lg, r.get("home_team"), r.get("away_team"),
@@ -196,7 +217,8 @@ def fair_price(bcon, title, team, opened_ts):
             mine = "away"
         else:
             continue
-        fair = [b[mine] / (b["home"] + b["away"]) for b in g["books"].values() if "home" in b and "away" in b]
+        # soccer has a draw: divide by all three so the vig comes out fairly
+        fair = [b[mine] / sum(b.values()) for b in g["books"].values() if "home" in b and "away" in b]
         if fair:
             return sum(fair) / len(fair)
     return None
