@@ -44,6 +44,6 @@
   "real_bots": [
     "Rise Holder"
   ],
-  "real_stop_fraction": 0,
+  "real_stop_fraction": 0.5,
   "real_daily_stop": 0
 }

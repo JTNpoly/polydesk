@@ -314,7 +314,7 @@ def dashboard_card(con, token, esc):
         if not token or m == md:
             return ""
         confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $2.50 per bet, "
-                   "max 15 open, bets until the cash runs out.')\"" if m == "live" else "")
+                   "max 15 open, stops for good at half the account.')\"" if m == "live" else "")
         return ("<form method='post' action='/realmode' style='display:inline;margin-right:6px'>"
                 "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
                 "<button class='sw %s'%s>%s</button></form>" % (m, token, "on" if m != "off" else "off", confirm, label))
