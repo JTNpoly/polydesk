@@ -1352,11 +1352,11 @@ LIVE_JS = NAV_JS + """<script>
 NAV_TABS = [
     ("/", "Home", "Your money, your bots and the real-money bets"),
     ("/schedule", "My bets", "Every open bet, sorted by when the game starts"),
-    ("/pnl", "Profit chart", "How each bot's profit changed over time"),
+    ("/pnl", "P&amp;L", "How each bot's profit changed over time"),
     ("/lab", "Bot report card", "Which bots have a real edge and which are just lucky"),
-    ("/edge", "Hunch tests", "Test betting ideas (like college football underdogs) on past games"),
-    ("/prices", "Markets", "Search every Polymarket market and its price"),
-    ("/check", "Health check", "Is the robot working? Copy this page to Claude"),
+    ("/edge", "Edge Finder", "Test betting ideas (like college football underdogs) on past games"),
+    ("/prices", "Live prices", "Search every Polymarket market and its price"),
+    ("/check", "Self-check", "Is the robot working? Copy this page to Claude"),
 ]
 NAV_HTML = "<nav>%s</nav>" % "".join("<a href='%s' title=\"%s\">%s</a>" % t for t in
                                      [(h, tip, name) for h, name, tip in NAV_TABS])
