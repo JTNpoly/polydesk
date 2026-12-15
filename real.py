@@ -165,7 +165,7 @@ def state(con):
 def open_real(con):
     """Real bets whose Rise Holder twin is still open (the game isn't over yet)."""
     return con.execute(
-        "SELECT r.* FROM real_orders r WHERE r.mode='live' AND r.status='filled' AND EXISTS ("
+        "SELECT r.* FROM real_orders r WHERE r.mode='live' AND r.status IN ('filled','partly filled') AND EXISTS ("
         "SELECT 1 FROM paper_positions p WHERE p.bot=r.bot AND p.slug=r.slug AND p.status='open')").fetchall()
 
 
@@ -216,7 +216,7 @@ def on_paper_buy(con, cfg, bot, p, side, title):
         if st.get("stopped"):
             return
         slug = p["slug"]
-        if con.execute("SELECT 1 FROM real_orders WHERE slug=? AND mode=? AND status IN ('filled','previewed')",
+        if con.execute("SELECT 1 FROM real_orders WHERE slug=? AND mode=? AND status IN ('filled','partly filled','previewed')",
                        (slug, md)).fetchone():
             return                                            # already bet this market
         n_open = len(open_real(con)) if md == "live" else 0
@@ -277,13 +277,21 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                 res = _as_dict(_timed(client.orders.create, body, seconds=30))
                 oid = str(res.get("id") or res.get("orderId") or "")
                 state_ = str(res.get("state") or "").upper()
+                got = _filled_qty(res)
                 if oid and ("FILL" in state_ and "UNFILL" not in state_ or not state_):
                     result = "filled"         # (if Polymarket gives no state, count it as filled to stay careful)
                 elif oid:
                     result = "not filled"     # nobody sold at our price: nothing bought, no money spent
                 else:
                     result = "rejected"
-                _log(con, md, slug, title, side, qty, pay, qty * pay, result, oid,
+                n = qty
+                if got is not None and oid:
+                    n = got                   # what actually got bought (often less: few sellers)
+                    if got <= 0:
+                        result = "not filled"
+                    elif got < qty - 1e-9:
+                        result = "partly filled"
+                _log(con, md, slug, title, side, n, pay, n * pay, result, oid,
                      json.dumps(res, default=str)[:400], bot=bot)
         finally:
             try:
@@ -295,6 +303,35 @@ def on_paper_buy(con, cfg, bot, p, side, title):
             _log(con, md, p.get("slug"), title, side, 0, 0, 0, "error", None, str(e)[:300], bot=bot)
         except Exception:
             log.warning("real order problem: %s", e)
+
+
+def _filled_qty(res):
+    """How many contracts Polymarket says actually filled, if it says (None = not told)."""
+    keys = ("filledQuantity", "filled_quantity", "cumQuantity", "cumulativeQuantity", "executedQuantity",
+            "quantityFilled", "filledQty", "fillQuantity")
+
+    def walk(o, depth=0):
+        if depth > 4:
+            return None
+        if isinstance(o, dict):
+            for k in keys:
+                if k in o:
+                    try:
+                        v = o[k]
+                        return float(v.get("value") if isinstance(v, dict) else v)
+                    except (TypeError, ValueError, AttributeError):
+                        pass
+            for v in o.values():
+                got = walk(v, depth + 1)
+                if got is not None:
+                    return got
+        elif isinstance(o, list):
+            for v in o:
+                got = walk(v, depth + 1)
+                if got is not None:
+                    return got
+        return None
+    return walk(res)
 
 
 def dashboard_card(con, token, esc):
@@ -328,7 +365,7 @@ def dashboard_card(con, token, esc):
     spent = back = 0.0
     try:
         for slug, side, qty, cost in con.execute(
-                "SELECT slug, side, qty, cost FROM real_orders WHERE mode='live' AND status='filled'"):
+                "SELECT slug, side, qty, cost FROM real_orders WHERE mode='live' AND status IN ('filled','partly filled')"):
             spent += cost or 0
             row = con.execute("SELECT settle FROM markets WHERE slug=?", (slug,)).fetchone()
             if row is None or row[0] is None:
