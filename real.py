@@ -313,7 +313,7 @@ def dashboard_card(con, token, esc):
     def btn(m, label):
         if not token or m == md:
             return ""
-        confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $2.50 per bet, "
+        confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $5 per bet, "
                    "max 15 open, stops for good at half the account.')\"" if m == "live" else "")
         return ("<form method='post' action='/realmode' style='display:inline;margin-right:6px'>"
                 "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
@@ -337,10 +337,10 @@ def dashboard_card(con, token, esc):
     except Exception:
         pass
     cash = ra.get("cash")
-    stake = 2.50
+    stake = 5.0
     age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
     out = ["<div class='card' style='border-left:4px solid %s;margin:14px 0'>" % color,
-           "<div class='k'>Real money: Rise Holder only · $2.50 per bet</div>",
+           "<div class='k'>Real money: Rise Holder only · $5 per bet</div>",
            "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
                                                                  "off": "OFF"}.get(md, md)),
            "<div style='font-size:15px;margin:4px 0'>Polymarket cash: <b>%s</b>%s%s</div>" % (
