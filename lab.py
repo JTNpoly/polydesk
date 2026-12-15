@@ -361,6 +361,18 @@ def _subject_name(m):
     return ""
 
 
+# Table tennis: Polymarket titles are just two player names, so look at the market code and its other text.
+TT_WORDS = re.compile(r"table.?tennis|ping.?pong|\bittf\b|\bwtt\b|setka|tt elite|tt cup|tt star|liga pro", re.I)
+TT_SLUG = re.compile(r"^(?:[a-z]{2,6}-)?(?:tt|wtt|ittf|setka|tabletennis|ligapro)[a-z0-9]*-")
+
+
+def is_table_tennis(slug, m):
+    if TT_SLUG.match(slug or ""):
+        return True
+    bits = " ".join(str(v) for k, v in m.items() if isinstance(v, str) and k not in ("id", "slug") and len(v) < 2000)
+    return bool(TT_WORDS.search(bits))
+
+
 SPORT_PREFIX = re.compile(r"^(nba|wnba|nfl|nhl|mlb|cfb|cbb|ncaab|ncaaf|wcbb|mls|epl|ufc|atp|wta|soccer|tennis|golf)-")
 
 
@@ -445,6 +457,7 @@ def parse_market(m):
         if per and per not in title.lower():
             title = "%s (%s)" % (title, per)
     return {
+        "tt": is_table_tennis(slug, m),
         "slug": slug,
         "title": title,
         "category": (m.get("category") or "other"),

@@ -119,7 +119,7 @@ class Shadow:
             live = self.desk.is_live(p, title, t)
             if (p["ask"] - p["bid"]) * 100 > (2.01 if live else 1.01):
                 return
-            if paper.COIN_FLIP_WORDS.search(title or "") or not paper.one_game(title):
+            if paper.COIN_FLIP_WORDS.search(title or "") or p.get("tt") or not paper.one_game(title):
                 return
             start = paper.parse_ts(p.get("game_start"))
             if not live:

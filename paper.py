@@ -634,7 +634,7 @@ class PaperDesk:
             # A game market's "end date" can be weeks after the game: use the game's start when known
             finish = parse_ts(p.get("game_start")) or end
             if (finish and finish <= t + self.cfg.get("holder_max_days", 3) * 86400
-                    and not COIN_FLIP_WORDS.search(title or "") and one_game(title)):
+                    and not COIN_FLIP_WORDS.search(title or "") and not p.get("tt") and one_game(title)):
                 self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
                          t, title, url, game)
                 self.buy("Rise Holder", p, follow, None, "moved %+.0fc, betting the move was right" % move_c,
@@ -733,7 +733,7 @@ class PaperDesk:
                 end = parse_ts(p.get("end"))
                 if not end or not (t + 6 * 3600 < end <= soon):
                     continue  # too far away, or so close it's basically a live game
-                if COIN_FLIP_WORDS.search(full_title(slug, p.get("title") or "")):
+                if COIN_FLIP_WORDS.search(full_title(slug, p.get("title") or "")) or p.get("tt"):
                     continue  # crypto up/down, table tennis, esports: coin flips, not "likely winners"
                 title = full_title(slug, p["title"])
                 if self.is_live(p, title, t):
