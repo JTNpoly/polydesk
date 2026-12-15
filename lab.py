@@ -1348,6 +1348,20 @@ LIVE_JS = NAV_JS + """<script>
 })();
 </script>"""
 
+# The top menu, in plain words (hover a tab to see what it's for). Replaces each page's own menu.
+NAV_TABS = [
+    ("/", "Home", "Your money, your bots and the real-money bets"),
+    ("/schedule", "My bets", "Every open bet, sorted by when the game starts"),
+    ("/pnl", "Profit chart", "How each bot's profit changed over time"),
+    ("/lab", "Bot report card", "Which bots have a real edge and which are just lucky"),
+    ("/edge", "Hunch tests", "Test betting ideas (like college football underdogs) on past games"),
+    ("/prices", "Markets", "Search every Polymarket market and its price"),
+    ("/check", "Health check", "Is the robot working? Copy this page to Claude"),
+]
+NAV_HTML = "<nav>%s</nav>" % "".join("<a href='%s' title=\"%s\">%s</a>" % t for t in
+                                     [(h, tip, name) for h, name, tip in NAV_TABS])
+NAV_RE = re.compile(rb"<nav>.*?</nav>", re.S)
+
 CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700&display=swap');
 /* Poly Desk: "press box at night". Calm slate panels, one scoreboard-amber accent, numbers in condensed type. */
@@ -2325,6 +2339,8 @@ def make_handler(cfg):
                     log.exception("dashboard error")
                     body = ("Dashboard error: %s" % esc(e)).encode()
                 ctype = "text/html; charset=utf-8"
+            if ctype.startswith("text/html") and b"<nav>" in body:
+                body = NAV_RE.sub(NAV_HTML.encode("utf-8"), body, count=1)   # one plain-words menu on every page
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
