@@ -635,10 +635,14 @@ class PaperDesk:
             finish = parse_ts(p.get("game_start")) or end
             if (finish and finish <= t + self.cfg.get("holder_max_days", 3) * 86400
                     and not COIN_FLIP_WORDS.search(title or "") and not p.get("tt") and one_game(title)):
-                self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
-                         t, title, url, game)
-                self.buy("Rise Holder", p, follow, None, "moved %+.0fc, betting the move was right" % move_c,
-                         t, title, url, game)
+                cap = self.cfg.get("holder_max_price", 0.90)     # above 90c: risks a lot to win a few cents
+                side_px = lambda s: p["ask"] if s == "YES" else 1 - p["bid"]
+                if side_px(dip_side) <= cap:
+                    self.buy("Dip Holder", p, dip_side, None, "moved %+.0fc, betting the cheaper side wins" % move_c,
+                             t, title, url, game)
+                if side_px(follow) <= cap:
+                    self.buy("Rise Holder", p, follow, None, "moved %+.0fc, betting the move was right" % move_c,
+                             t, title, url, game)
         if kind == "line move" and not tag.startswith("jumped to 50c"):
             if abs(move_c) < max(10.0, 3 * toll):
                 return  # the move must be big enough to pay the toll several times over

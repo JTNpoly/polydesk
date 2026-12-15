@@ -252,6 +252,10 @@ def on_paper_buy(con, cfg, bot, p, side, title):
             stake = cfg.get("real_stake_dollars", 2.50)          # Jack's rule: $2.50 per bet
             # what we pay per contract on our side, with 1c of room so the order can fill
             pay = min(0.99, (p["ask"] if side == "YES" else 1 - p["bid"]) + 0.01)
+            if pay > cfg.get("real_max_price", 0.90):
+                _log(con, md, slug, title, side, 0, pay, 0, "skipped", None,
+                     "price %.0fc is too high: risks a lot to win a few cents" % (pay * 100), bot=bot)
+                return
             qty = int(stake // pay)
             if qty < 1 or qty * pay > cash:
                 _log(con, md, slug, title, side, 0, pay, 0, "skipped", None,
