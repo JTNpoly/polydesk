@@ -334,6 +334,23 @@ def _filled_qty(res):
     return walk(res)
 
 
+def _central(ts):
+    """Kansas time for the table (the server's clock is UTC)."""
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        return datetime.fromtimestamp(ts, ZoneInfo("America/Chicago")).strftime("%b %d %-I:%M %p")
+    except Exception:
+        return time.strftime("%b %d %H:%M UTC", time.gmtime(ts))
+
+
+def _why(note):
+    n = (note or "").strip()
+    if n.startswith("{") or n.startswith("["):
+        return "Polymarket said no"
+    return n[:70]
+
+
 def dashboard_card(con, token, esc):
     """The real-money box on the Dashboard, with the Practice / Live / Off switch."""
     try:
@@ -362,21 +379,23 @@ def dashboard_card(con, token, esc):
 
     # How the bot's own real bets did (bets placed by hand on Polymarket are not in here)
     done = won = still = 0
-    spent = back = 0.0
+    spent = back = riding = 0.0
     try:
         for slug, side, qty, cost in con.execute(
                 "SELECT slug, side, qty, cost FROM real_orders WHERE mode='live' AND status IN ('filled','partly filled')"):
-            spent += cost or 0
             row = con.execute("SELECT settle FROM markets WHERE slug=?", (slug,)).fetchone()
             if row is None or row[0] is None:
                 still += 1
+                riding += cost or 0                       # open bets: money in, nothing back yet
                 continue
             got = (qty or 0) * (row[0] if side == "YES" else 1 - row[0])
+            spent += cost or 0                            # finished bets only, so "in" and "back" compare fairly
             back += got
             done += 1
             won += 1 if got > (cost or 0) else 0
     except Exception:
         pass
+    profit = back - spent
     cash = ra.get("cash")
     stake = 5.0
     age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
@@ -390,10 +409,16 @@ def dashboard_card(con, token, esc):
                if (ra.get("free") is not None and cash is not None and cash - ra["free"] > 0.05) else "",
                (" <span class='muted' style='font-size:12px'>(checked %.0f min ago)</span>" % age)
                if age is not None else ""),
-           "<div class='muted' style='font-size:13px'>The bot's real bets: %d finished (%d won), %d still open · "
-           "spent $%.2f on finished + open, got back $%.2f so far%s</div>" % (
-               done, won, still, spent, back,
-               " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
+           "<div style='font-size:14px;margin:2px 0'>Finished bets: <b>%d</b> (%d won) · put in $%.2f · got back $%.2f · "
+           "<b class='%s'>%s$%.2f</b></div>" % (done, won, spent, back, "pos" if profit >= 0 else "neg",
+                                              "+" if profit >= 0 else "-", abs(profit)),
+           "<div class='muted' style='font-size:13px'>Still open: %d bets, $%.2f riding (counts once the games end)%s</div>" % (
+               still, riding, " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
+           ("<div class='muted' style='font-size:13px'>Account since you last pressed Go LIVE: $%.2f → $%.2f "
+            "(<span class='%s'>%s$%.2f</span>, open bets counted at what they cost)</div>" % (
+                st["start_value"], cash, "pos" if cash >= st["start_value"] else "neg",
+                "+" if cash >= st["start_value"] else "-", abs(cash - st["start_value"])))
+           if (st.get("start_value") and cash is not None) else "",
            "<div class='muted' style='font-size:12px'>Only counts bets this bot placed. Bets you place yourself on "
            "Polymarket aren't included here.</div>",
            ("<div style='color:#d4a72c;font-size:13px;margin-top:4px'><b>Free cash is under $%.2f, so the bot can't place "
@@ -404,14 +429,17 @@ def dashboard_card(con, token, esc):
            "<div style='margin:8px 0'>%s%s%s</div>" % (btn("practice", "Practice"), btn("live", "&#9888; Go LIVE"),
                                                       btn("off", "Off"))]
     if rows:
-        out.append("<table style='font-size:13px'><tr><th>When</th><th>Mode</th><th>Bot</th><th>Bet</th><th>Side</th>"
+        out.append("<table style='font-size:13px'><tr><th>When (your time)</th><th>Mode</th><th>Bot</th><th>Bet</th><th>Side</th>"
                    "<th class='n'>Contracts</th><th class='n'>Price</th><th>Result</th></tr>")
         for ts, m, side, qty, px, status, title, note, bot in rows:
             out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f</td>"
-                       "<td class='n'>%.0fc</td><td title='%s'>%s</td></tr>" % (
-                           time.strftime("%b %d %H:%M", time.localtime(ts)), esc(m), esc(bot or ""),
-                                                         esc((title or "")[:60]), esc(side), qty or 0, (px or 0) * 100,
-                                                         esc(note or ""), esc(status)))
+                       "<td class='n'>%s</td><td title='%s'>%s%s</td></tr>" % (
+                           _central(ts), esc(m), esc(bot or ""),
+                           esc((title or "")[:60]), esc(side), qty or 0,
+                           ("%.0fc" % ((px or 0) * 100)) if px else "-",
+                           esc(note or ""), esc(status),
+                           (" <span class='muted'>(%s)</span>" % esc(_why(note)))
+                           if status in ("skipped", "not filled", "rejected", "error", "STOPPED") and note else ""))
         out.append("</table>")
     else:
         out.append("<p class='muted' style='font-size:13px'>%s</p>" % {
