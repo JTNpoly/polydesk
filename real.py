@@ -396,6 +396,19 @@ def dashboard_card(con, token, esc):
     except Exception:
         pass
     profit = back - spent
+    # What the open bets are worth right now (what buyers would pay), like Polymarket's own "Portfolio" number
+    open_worth = 0.0
+    try:
+        for qty, mark in con.execute(
+                "SELECT r.qty, (SELECT p.mark_px FROM paper_positions p WHERE p.bot=r.bot AND p.slug=r.slug "
+                "AND p.status='open' ORDER BY p.id DESC LIMIT 1) FROM real_orders r "
+                "WHERE r.mode='live' AND r.status IN ('filled','partly filled')"):
+            if mark is not None:
+                open_worth += (qty or 0) * mark
+    except Exception:
+        pass
+    free_now = ra.get("free") if ra.get("free") is not None else None
+    value_now = (free_now + open_worth) if free_now is not None else None
     cash = ra.get("cash")
     stake = 5.0
     age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
@@ -403,22 +416,25 @@ def dashboard_card(con, token, esc):
            "<div class='k'>Real money: Rise Holder only · $5 per bet</div>",
            "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
                                                                  "off": "OFF"}.get(md, md)),
-           "<div style='font-size:15px;margin:4px 0'>Polymarket cash: <b>%s</b>%s%s</div>" % (
-               ("$%.2f" % cash) if cash is not None else esc(ra.get("why") or "not checked yet"),
-               (" · <b>$%.2f free to bet</b> ($%.2f tied up in a bet)" % (ra["free"], cash - ra["free"]))
-               if (ra.get("free") is not None and cash is not None and cash - ra["free"] > 0.05) else "",
+           "<div style='font-size:15px;margin:4px 0'>Account value now: <b>%s</b>%s%s</div>" % (
+               ("$%.2f" % value_now) if value_now is not None else
+               (("$%.2f" % cash) if cash is not None else esc(ra.get("why") or "not checked yet")),
+               (" · <b>$%.2f free to bet</b> · open bets worth $%.2f now" % (free_now, open_worth))
+               if value_now is not None else "",
                (" <span class='muted' style='font-size:12px'>(checked %.0f min ago)</span>" % age)
                if age is not None else ""),
-           "<div style='font-size:14px;margin:2px 0'>Finished bets: <b>%d</b> (%d won) · put in $%.2f · got back $%.2f · "
+           "<div class='muted' style='font-size:12px'>Should match the Portfolio number on polymarket.us "
+           "(small gaps: prices move every few seconds).</div>",
+           "<div style='font-size:14px;margin:2px 0'>Finished bets (bot's own records, an estimate): <b>%d</b> (%d won) · put in $%.2f · got back $%.2f · "
            "<b class='%s'>%s$%.2f</b></div>" % (done, won, spent, back, "pos" if profit >= 0 else "neg",
                                               "+" if profit >= 0 else "-", abs(profit)),
            "<div class='muted' style='font-size:13px'>Still open: %d bets, $%.2f riding (counts once the games end)%s</div>" % (
                still, riding, " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
-           ("<div class='muted' style='font-size:13px'>Account since you last pressed Go LIVE: $%.2f → $%.2f "
-            "(<span class='%s'>%s$%.2f</span>, open bets counted at what they cost)</div>" % (
-                st["start_value"], cash, "pos" if cash >= st["start_value"] else "neg",
-                "+" if cash >= st["start_value"] else "-", abs(cash - st["start_value"])))
-           if (st.get("start_value") and cash is not None) else "",
+           ("<div style='font-size:14px'>Since you last pressed Go LIVE: $%.2f → $%.2f "
+            "(<b class='%s'>%s$%.2f</b>, open bets at today's prices)</div>" % (
+                st["start_value"], value_now, "pos" if value_now >= st["start_value"] else "neg",
+                "+" if value_now >= st["start_value"] else "-", abs(value_now - st["start_value"])))
+           if (st.get("start_value") and value_now is not None) else "",
            "<div class='muted' style='font-size:12px'>Only counts bets this bot placed. Bets you place yourself on "
            "Polymarket aren't included here.</div>",
            ("<div style='color:#d4a72c;font-size:13px;margin-top:4px'><b>Free cash is under $%.2f, so the bot can't place "
