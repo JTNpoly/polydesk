@@ -34,7 +34,9 @@
     "CFB Dog Bot",
     "CBB Home Value Bot",
     "Injury News Bot",
-    "Fade the Public Bot"
+    "Fade the Public Bot",
+    "LIVE Rise Soccer",
+    "LIVE Fade NBA"
   ],
   "paper_max_open_per_bot": 37,
   "espn_min_edge_cents": 2,

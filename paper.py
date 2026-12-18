@@ -62,6 +62,10 @@ BOTS = {
     "Momentum Live": "Like Momentum, but ONLY live games (sets, quarters, matches ending within 12 hours): "
                      "bet the jump keeps going. Sells after 10 minutes.",
     "Snapback Live": "Like Snapback, but ONLY live games: bet the jump bounces back. Sells after 10 minutes.",
+    "LIVE Rise Soccer": "Promoted from the Bot report card: during a soccer game, a price jumps 5c+ (usually a goal): "
+                        "bet the team that's rising. Holds to the result.",
+    "LIVE Fade NBA": "Promoted from the Bot report card: during an NBA game, a price swings 5c+: bet it went too far "
+                     "(buy the other side). Holds to the result.",
     "Longshot Fader": "Sports, busy market, not live, ends in 12 hours to 7 days: when an underdog is priced "
                       "2-10c, bet AGAINST it (buy NO at 90-98c). People overpay for long shots. "
                       "Holds until the result (waits up to 2 days for it).",
@@ -125,7 +129,8 @@ RULES_CHANGED = {
 HOLD_TO_END = ("Favorites", "Longshot Fader", "Sharp Picker", "Sharp Picker Lite", "Bundle Bot",
                "Whale Follower", "Consistency Checker", "Steam Chaser", "Deadline Decay", "Revenge Bot",
                "Rise Holder", "Dip Holder", "ESPN Odds Picker",
-               "CFB Dog Bot", "CBB Home Value Bot", "Injury News Bot", "Fade the Public Bot")
+               "CFB Dog Bot", "CBB Home Value Bot", "Injury News Bot", "Fade the Public Bot",
+               "LIVE Rise Soccer", "LIVE Fade NBA")
 
 
 def _hold_to_end(bot):

@@ -574,6 +574,8 @@ class Lab:
         except Exception as e:
             log.warning("shadow lab not started: %s", e)
             self.shadow = None
+        if self.shadow is not None:
+            self.shadow.main = self.paper           # promoted test bots also bet on the Home page
         import real as _real
         self.paper.on_buy = lambda bot, p, side, title: _real.on_paper_buy(self.con, self.cfg, bot, p, side, title)
         self.event_titles = {}  # market slug -> its event's title
@@ -724,6 +726,18 @@ class Lab:
             sw = json.loads(row[0]) if row and row[0] else {}
         except Exception:
             sw = {}
+        try:      # one time (Jack, Dec 18): pause the losers, turn on the two promoted in-game bots
+            done = self.con.execute("SELECT v FROM status WHERE k='dec18_switches'").fetchone()
+            if not done:
+                for b in ("Snapback Live", "Consistency Checker", "Dip Flipper", "Momentum Live", "Rise Flipper"):
+                    sw[b] = False
+                for b in ("LIVE Rise Soccer", "LIVE Fade NBA"):
+                    sw[b] = True
+                self.con.execute("INSERT OR REPLACE INTO status VALUES ('bot_switch', ?)", (json.dumps(sw),))
+                self.con.execute("INSERT OR REPLACE INTO status VALUES ('dec18_switches', '1')")
+                self.con.commit()
+        except Exception:
+            log.exception("one-time bot switches failed")
         enabled = set(self.cfg.get("paper_bots", list(paper.BOTS)))
         for bot, on in sw.items():
             if bot in paper.BOTS:
