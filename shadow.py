@@ -79,15 +79,18 @@ LIVE_VARIANTS = [
     ("Lab: LIVE Rise Soccer", "follow", lambda f: f["sport"] == "Soccer"),
     ("Lab: LIVE Fade Soccer", "fade", lambda f: f["sport"] == "Soccer"),
 ]
+VETO_BOT = "Lab: Rise + books veto"
 # Hidden test bots that earned a spot on the Home page (fake money): test name -> Home bot name
 PROMOTED = {"Lab: LIVE Rise Soccer": "LIVE Rise Soccer", "Lab: LIVE Fade NBA": "LIVE Fade NBA"}
 LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS + LIVE_VARIANTS}
+LAB_BOTS[VETO_BOT] = "Hidden test bot (fake money): Rise Holder, but skips bets the sportsbooks say are 2c+ overpriced."
 SHADOW_DB = "shadow.db"
 
 
 class Shadow:
     def __init__(self, cfg, main_db_path, book_fn):
         self.main = None          # the Home page desk, set by lab.py (for promoted bots)
+        self.cfg = cfg
         path = main_db_path.replace("lab.db", SHADOW_DB) if main_db_path.endswith("lab.db") else \
             main_db_path + ".shadow"
         self.path = path
@@ -147,6 +150,18 @@ class Shadow:
                     home = PROMOTED.get(name)            # promoted to the Home page: same bet for the Home bot
                     if home and self.main is not None:
                         self.main.buy(home, p, side, None, why, t, title, url, game)
+            if not live:
+                # Rise Holder + books veto: same bet, skipped when DraftKings + FanDuel say it's 2c+ overpriced
+                try:
+                    import real
+                    pay = p["ask"] if follow == "YES" else 1 - p["bid"]
+                    fair = real._books_fair(self.cfg, title, follow)
+                    if fair is None or pay - fair <= 0.02:
+                        self.desk.buy(VETO_BOT, p, follow, None, "moved %+.0fc, betting the move was right%s" % (
+                            move_c, (" (books: %.0fc fair)" % (fair * 100)) if fair is not None else ""),
+                                      t, title, url, game)
+                except Exception:
+                    pass
         except Exception as e:
             log.info("shadow signal skipped: %s", e)
 

@@ -260,6 +260,11 @@ def on_paper_buy(con, cfg, bot, p, side, title):
             # (vig removed) is at least 3c above what we pay
             why_size = ""
             fair = _books_fair(cfg, title, side)
+            if fair is not None and pay - fair > cfg.get("real_veto_cents", 0.02):
+                # books veto: DraftKings + FanDuel say this costs more than it's worth
+                _log(con, md, slug, title, side, 0, pay, 0, "skipped", None,
+                     "books veto: sportsbooks say %.0fc fair, we'd pay %.0fc" % (fair * 100, pay * 100), bot=bot)
+                return
             if fair is not None and fair - pay >= cfg.get("real_confident_edge", 0.03):
                 stake = cfg.get("real_stake_confident", 5.0)
                 why_size = "confident: sportsbooks say %.0fc fair, we pay %.0fc" % (fair * 100, pay * 100)
