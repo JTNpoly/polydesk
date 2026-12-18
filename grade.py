@@ -204,27 +204,46 @@ def _replay_word(cls, word):
     return cls, word
 
 
+def _price_check(r):
+    """One 'price check' number: sportsbooks if we have enough of them, else CLV. (cls, text)"""
+    if r.get("book_n", 0) >= 5:
+        return ("pos" if r["book"] >= 0 else "neg"), "%+.1fc books" % r["book"]
+    if r.get("clv_n", 0) >= 10:
+        return ("pos" if r["clv"] >= 0 else "neg"), "%+.1fc CLV" % r["clv"]
+    return "muted", "-"
+
+
 def _table(rows, esc, show_clv=True):
-    h = ["<table><tr><th>Bot</th><th class='n'>Finished bets</th><th class='n'>Won</th><th class='n'>Profit</th>"
-         "<th class='n'>Return</th><th class='n'>Chance it's luck</th>",
-         "<th class='n'>CLV (bets)</th><th class='n'>Books say (bets)</th>" if show_clv else "",
-         "<th class='n'>Older / newer half</th><th>Verdict</th></tr>"]
+    """Live tables (show_clv=True): 8 plain columns. Replay (show_clv=False): what-if, no dollar amounts."""
+    if show_clv:
+        h = ["<table><tr><th>Bot</th><th class='n'>Bets</th><th class='n'>Won</th><th class='n'>Profit</th>"
+             "<th class='n'>Return</th><th class='n'>Chance it's luck</th><th class='n'>Price check</th>"
+             "<th>Verdict</th></tr>"]
+    else:
+        h = ["<table><tr><th>Idea</th><th class='n'>What-if bets</th><th class='n'>What-if return</th>"
+             "<th>Verdict</th></tr>"]
     for r in rows:
         cls, word = verdict(r["n"], r["z"], r["p"], r["clv_n"], r["clv_t"], r["roi"])
         if r["where"] == "replay":
             cls, word = _replay_word(cls, word)
-        h.append("<tr><td>%s</td><td class='n'>%d</td><td class='n'>%.0f%%</td><td class='n %s'>%s$%.2f</td>"
-                 "<td class='n %s'>%+.1f%%</td><td class='n'>%s</td>%s<td class='n'>%+.1f%% / %+.1f%%</td>"
-                 "<td class='%s'><b>%s</b></td></tr>" % (
-                     esc(r["bot"]), r["n"], 100.0 * r["won"] / r["n"], "pos" if r["pnl"] >= 0 else "neg",
-                     "+" if r["pnl"] >= 0 else "-", abs(r["pnl"]), "pos" if r["roi"] >= 0 else "neg", 100 * r["roi"],
-                     ("%.0f%%" % (100 * r["p"])) if r["p"] >= 0.01 else "under 1%",
-                     ("<td class='n'>%s</td><td class='n %s'>%s</td>" % (
-                         "%+.1fc (%d)" % (r["clv"], r["clv_n"]) if r["clv_n"] else "-",
-                         ("pos" if r.get("book", 0) >= 0 else "neg") if r.get("book_n") else "",
-                         "%+.1fc (%d)" % (r["book"], r["book_n"]) if r.get("book_n") else "-"))
-                     if show_clv else "",
-                     100 * r["first"], 100 * r["second"], cls, word))
+        halves = "Older half %+.1f%%, newer half %+.1f%%" % (100 * r["first"], 100 * r["second"])
+        luck = ("%.0f%%" % (100 * r["p"])) if r["p"] >= 0.01 else "under 1%"
+        name = esc(r["bot"].replace("Lab: ", ""))
+        if show_clv:
+            pc_cls, pc = _price_check(r)
+            tip = "CLV: %s · Books: %s" % (
+                ("%+.1fc over %d bets" % (r["clv"], r["clv_n"])) if r.get("clv_n") else "none yet",
+                ("%+.1fc over %d bets" % (r["book"], r["book_n"])) if r.get("book_n") else "none yet")
+            h.append("<tr><td>%s</td><td class='n'>%d</td><td class='n'>%.0f%%</td><td class='n %s'>%s$%.2f</td>"
+                     "<td class='n %s' title='%s'>%+.1f%%</td><td class='n'>%s</td>"
+                     "<td class='n %s' title='%s'>%s</td><td class='%s' title='%s'><b>%s</b></td></tr>" % (
+                         name, r["n"], 100.0 * r["won"] / r["n"], "pos" if r["pnl"] >= 0 else "neg",
+                         "+" if r["pnl"] >= 0 else "-", abs(r["pnl"]), "pos" if r["roi"] >= 0 else "neg",
+                         halves, 100 * r["roi"], luck, pc_cls, esc(tip), pc, cls, halves, word))
+        else:
+            h.append("<tr><td>%s</td><td class='n'>%d</td><td class='n %s' title='%s'>%+.1f%%</td>"
+                     "<td class='%s'><b>%s</b></td></tr>" % (
+                         name, r["n"], "pos" if r["roi"] >= 0 else "neg", halves, 100 * r["roi"], cls, word))
     h.append("</table>")
     return "".join(h)
 
@@ -294,30 +313,37 @@ def build(main_path, shadow_path, css, esc):
         shadow = []
     key = lambda r: (r["p"], -r["roi"])
     out = ["<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,"
-           "initial-scale=1'><title>Bot Lab - Poly Desk</title><style>%s th.n,td.n{text-align:right}</style>"
+           "initial-scale=1'><title>Bot report card - Poly Desk</title><style>%s th.n,td.n{text-align:right}</style>"
            "</head><body><header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a>"
            "<a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a>"
            "<a href='/check'>Self-check</a></nav></header><main>" % css,
-           "<h2>Bot Lab: real edge or luck?</h2>",
-           "<p class='muted'><b>Chance it's luck</b>: if every price had been fair, how often luck alone gives a "
-           "result this good (under 2%% = probably skill). <b>CLV</b>: how many cents better than the price right "
-           "before the game you bought (positive and steady = the pros' sign of a real edge; it fills in as "
-           "games start). <b>Older / newer half</b>: a real edge makes money in both. Built in %.0fs.</p>"
-           % (time.time() - t0)]
+           "<h2>Bot report card</h2>",
+           "<p class='muted'>Which bots are actually good and which just got lucky. Hover any number for details. "
+           "Built in %.0fs.</p>" % (time.time() - t0)]
     if bcon is not None:
         bcon.close()
-    out.append("<p class='muted'><b>Books say</b>: for \"who wins\" bets, how many cents cheaper the bot bought "
-               "than DraftKings and FanDuel's fair price right before the game (vig removed; free SharpAPI). "
-               "Positive = the bot got a better price than the sportsbooks thought fair. Fills in as games start.</p>")
+    out.append("<details class='paused'><summary>What the columns mean</summary><div class='note'>"
+               "<b>Chance it's luck</b>: how often pure luck would give results this good. Under 2% means "
+               "probably real skill.<br><b>Price check</b>: did the bot get good prices? \"books\" = cents better "
+               "than DraftKings and FanDuel's fair price; \"CLV\" = cents better than the price right before the "
+               "game. Positive is good. In-game bots don't get one.<br><b>Verdict</b>: also checks that the bot made "
+               "money in both its older and newer bets (hover to see).</div></details>")
     out.append(top_picks(main + shadow, esc, rep))
-    out.append("<h3>Your bots (live, fake money)</h3>" + _table(sorted(main, key=key), esc))
-    out.append("<h3>🧪 Hidden test bots (live, fake money, not on the Dashboard)</h3>" +
-               (_table(sorted(shadow, key=key), esc) if shadow else
-                "<p class='muted'>No finished bets yet. The replay below shows how the before-game ones "
-                "would have done. The LIVE ones (betting during games) only count from now on.</p>"))
-    out.append("<h3>🔁 Replay: same ideas re-run on %d saved price jumps</h3><p class='muted'>One bet per game, $10, "
-               "real fees, at the price we saw then (a bit optimistic: someone had to be selling). Compare each test "
-               "bot to the plain Rise Holder row.</p>" % n_moves + _table(sorted(rep, key=key), esc, show_clv=False))
+    out.append("<h2>Your bots</h2>" + _table(sorted(main, key=key), esc))
+    enough = [r for r in shadow if r["n"] >= 20]
+    few = [r for r in shadow if r["n"] < 20]
+    out.append("<h2>Hidden test bots</h2><p class='muted'>Fake money, not on Home. Only bots with 20+ finished "
+               "bets are shown here.</p>")
+    out.append(_table(sorted(enough, key=key), esc) if enough else
+               "<p class='muted'>None has 20 finished bets yet.</p>")
+    if few:
+        out.append("<details class='paused'><summary>Test bots with fewer than 20 bets (%d)</summary>%s</details>"
+                   % (len(few), _table(sorted(few, key=key), esc)))
+    out.append("<details class='paused' style='margin-top:24px'><summary>Ideas list: what-if replay "
+               "(not real bets, no money involved)</summary><p class='muted'>Each idea re-run on %d saved price "
+               "jumps as if a bot had existed then. It's too optimistic (it assumes every bet got filled), so it "
+               "only suggests ideas to test live.</p>%s</details>" % (n_moves, _table(sorted(rep, key=key), esc,
+                                                                                       show_clv=False)))
     out.append("</main></body></html>")
     return "".join(out)
 

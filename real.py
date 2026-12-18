@@ -444,55 +444,51 @@ def dashboard_card(con, token, esc):
     cash = ra.get("cash")
     stake = 2.50
     age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
-    out = ["<div class='card' style='border-left:4px solid %s;margin:14px 0'>" % color,
-           "<div class='k'>Real money: Rise Holder only · $2.50 a bet, $5 when the sportsbooks agree</div>",
-           "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
-                                                                 "off": "OFF"}.get(md, md)),
-           "<div style='font-size:15px;margin:4px 0'>Account value now: <b>%s</b>%s%s</div>" % (
-               ("$%.2f" % value_now) if value_now is not None else
-               (("$%.2f" % cash) if cash is not None else esc(ra.get("why") or "not checked yet")),
-               (" · <b>$%.2f free to bet</b> · open bets worth $%.2f now" % (free_now, open_worth))
-               if value_now is not None else "",
-               (" <span class='muted' style='font-size:12px'>(checked %.0f min ago)</span>" % age)
-               if age is not None else ""),
-           "<div class='muted' style='font-size:12px'>Should match the Portfolio number on polymarket.us "
-           "(small gaps: prices move every few seconds).</div>",
-           "<div style='font-size:14px;margin:2px 0'>Finished bets (bot's own records, an estimate): <b>%d</b> (%d won) · put in $%.2f · got back $%.2f · "
-           "<b class='%s'>%s$%.2f</b></div>" % (done, won, spent, back, "pos" if profit >= 0 else "neg",
-                                              "+" if profit >= 0 else "-", abs(profit)),
-           "<div class='muted' style='font-size:13px'>Still open: %d bets, $%.2f riding (counts once the games end)%s</div>" % (
-               still, riding, " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
-           ("<div style='font-size:14px'>Since you last pressed Go LIVE: $%.2f → $%.2f "
-            "(<b class='%s'>%s$%.2f</b>, open bets at today's prices)</div>" % (
-                st["start_value"], value_now, "pos" if value_now >= st["start_value"] else "neg",
-                "+" if value_now >= st["start_value"] else "-", abs(value_now - st["start_value"])))
-           if (st.get("start_value") and value_now is not None) else "",
-           "<div class='muted' style='font-size:12px'>Only counts bets this bot placed. Bets you place yourself on "
-           "Polymarket aren't included here.</div>",
-           ("<div style='color:#d4a72c;font-size:13px;margin-top:4px'><b>Free cash is under $%.2f, so the bot can't place "
-            "a real bet.</b> Nothing will happen until money is added.%s</div>" % (
-                stake, " Tip: press Off so it stops trying." if md == "live" else ""))
+    since = (value_now - st["start_value"]) if (st.get("start_value") and value_now is not None) else None
+    shown = value_now if value_now is not None else cash
+    mode_word = {"live": "LIVE", "practice": "Practice (nothing is bought)", "off": "Off"}.get(md, md)
+    out = ["<div class='card realcard' style='margin:14px 0;box-shadow:inset 3px 0 0 %s'>" % color,
+           "<div class='k'>Real money · Rise Holder · $2.50 a bet, $5 when the sportsbooks like the price "
+           "<span class='badge' style='margin-left:6px;background:transparent;border:1px solid %s;color:%s'>%s</span></div>"
+           % (color, color, esc(mode_word)),
+           "<div style='display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-top:4px'>"
+           "<span class='v' title='Free cash + what your open bets could sell for now. Should match Portfolio on "
+           "polymarket.us'>%s</span>%s</div>" % (
+               ("$%.2f" % shown) if shown is not None else esc(ra.get("why") or "not checked yet"),
+               ("<span class='%s' style='font-weight:600'>%s$%.2f since you pressed Go LIVE</span>" % (
+                   "pos" if since >= 0 else "neg", "+" if since >= 0 else "-", abs(since))) if since is not None else ""),
+           "<div class='muted' style='font-size:13px'>%s%d open bets worth $%.2f%s</div>" % (
+               ("$%.2f free to bet · " % free_now) if free_now is not None else "", still, open_worth,
+               (" · checked %.0f min ago" % age) if age is not None else ""),
+           "<div class='muted' style='font-size:13px' title='From the bot&#39;s own records; older partly filled bets "
+           "make this a rough estimate. Polymarket&#39;s numbers win if they differ.'>All finished real bets: %d (%d won), "
+           "<span class='%s'>%s$%.2f</span>%s</div>" % (
+               done, won, "pos" if profit >= 0 else "neg", "+" if profit >= 0 else "-", abs(profit),
+               " · <b>STOPPED for good (fell to half)</b>" if st.get("stopped") else ""),
+           ("<div style='color:var(--amber);font-size:13px;margin-top:4px'><b>Free cash is under $%.2f, so the bot "
+            "can't place a real bet.</b>%s</div>" % (stake, " Tip: press Off so it stops trying." if md == "live" else ""))
            if ((ra.get("free") if ra.get("free") is not None else cash) is not None
                and (ra.get("free") if ra.get("free") is not None else cash) < stake and md != "off") else "",
-           "<div style='margin:8px 0'>%s%s%s</div>" % (btn("practice", "Practice"), btn("live", "&#9888; Go LIVE"),
-                                                      btn("off", "Off"))]
+           "<div style='margin:10px 0 4px'>%s%s%s</div>" % (btn("practice", "Practice"), btn("live", "&#9888; Go LIVE"),
+                                                          btn("off", "Off"))]
     if rows:
-        out.append("<table style='font-size:13px'><tr><th>When (your time)</th><th>Mode</th><th>Bot</th><th>Bet</th><th>Side</th>"
+        out.append("<details style='margin-top:6px'><summary class='muted' style='cursor:pointer;font-weight:600'>"
+                   "Recent real bets (%d)</summary>" % len(rows))
+        out.append("<table style='font-size:13px'><tr><th>When</th><th>Bet</th><th>Side</th>"
                    "<th class='n'>Contracts</th><th class='n'>Price</th><th>Result</th></tr>")
         for ts, m, side, qty, px, status, title, note, bot in rows:
-            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f</td>"
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f</td>"
                        "<td class='n'>%s</td><td title='%s'>%s%s</td></tr>" % (
-                           _central(ts), esc(m), esc(bot or ""),
-                           esc((title or "")[:60]), esc(side), qty or 0,
+                           _central(ts), esc((title or "")[:60]), esc(side), qty or 0,
                            ("%.0fc" % ((px or 0) * 100)) if px else "-",
                            esc(note or ""), esc(status),
                            (" <span class='muted'>(%s)</span>" % esc(_why(note)))
                            if status in ("skipped", "not filled", "rejected", "error", "STOPPED") and note else ""))
-        out.append("</table>")
+        out.append("</table></details>")
     else:
         out.append("<p class='muted' style='font-size:13px'>%s</p>" % {
-            "live": "No real orders yet. In LIVE, the next Rise Holder bet will use real money.",
-            "practice": "No real orders yet. In Practice, each bet from these 3 bots is checked with Polymarket's "
+            "live": "No real bets yet. The next Rise Holder bet will use real money.",
+            "practice": "No real bets yet. In Practice, each Rise Holder bet is only checked with Polymarket's "
                         "preview (no money moves).",
         }.get(md, "Real betting is Off: nothing is bought or checked."))
     out.append("</div>")

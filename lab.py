@@ -2061,18 +2061,21 @@ def render_dashboard(cfg):
                    "<span class='muted' id='live' style='margin-left:auto'>live</span>" % (
             state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
         out.append("</header><main>")
-        if st.get("scan_progress"):
+        if st.get("scan_progress") and not finished_ok:
             out.append("<div class='note'>Scanning: %s</div>" % esc(st["scan_progress"]))
         if st.get("last_error"):
             out.append("<div class='err'>Last error: %s</div>" % esc(st["last_error"]))
 
         n_sig = con.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
+        out.append(render_wallet(con))
+        # Everything below is research detail: tucked away so Home shows money and bots first
+        out.append("<details class='paused' style='margin-top:36px'><summary>Behind the scenes: phone alerts, "
+                   "signals, scoreboard, other exchanges</summary>")
         if cfg.get("ntfy_topic"):
-            out.append("<div class='note' style='margin-top:16px'>📱 <b>Phone alerts:</b> in the free <b>ntfy</b> app, "
-                       "tap <b>+</b> and subscribe to <code style='background:#20242c;padding:2px 6px;border-radius:4px'>%s</code>. "
+            out.append("<div class='note'>📱 <b>Phone alerts:</b> in the free <b>ntfy</b> app, "
+                       "tap <b>+</b> and subscribe to <code>%s</code>. "
                        "Your phone buzzes if the robot stops scanning for 15+ minutes. "
                        "<a href='/test-alert'>Send a test alert</a></div>" % esc(cfg["ntfy_topic"]))
-        out.append(render_wallet(con))
         out.append("<h2>Scoreboard</h2>")
         out.append("<div class='note'>Each row is a simulated $1-per-contract trade on every signal of that type: "
                    "<b>follow</b> buys in the direction the price moved, <b>fade</b> bets it snaps back. "
@@ -2174,6 +2177,7 @@ def render_dashboard(cfg):
         out.append("</table>")
         out.append("<p class='muted'>Read-only research tool. It places no trades. Not financial advice. "
                    "API requests: %s, errors: %s.</p>" % (esc(st.get("api_requests", 0)), esc(st.get("api_errors", 0))))
+        out.append("</details>")
         out.append("</main>" + LIVE_JS + "</body></html>")
         return "".join(out)
     finally:
