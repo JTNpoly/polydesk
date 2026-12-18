@@ -40,10 +40,12 @@
   "espn_min_edge_cents": 2,
   "holder_max_days": 5,
   "real_max_open": 15,
-  "real_stake_dollars": 5,
+  "real_stake_dollars": 2.5,
   "real_bots": [
     "Rise Holder"
   ],
   "real_stop_fraction": 0.5,
-  "real_daily_stop": 0
+  "real_daily_stop": 0,
+  "real_stake_confident": 5.0,
+  "real_confident_edge": 0.03
 }

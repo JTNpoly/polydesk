@@ -256,6 +256,13 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                 _log(con, md, slug, title, side, 0, pay, 0, "skipped", None,
                      "price %.0fc is too high: risks a lot to win a few cents" % (pay * 100), bot=bot)
                 return
+            # Jack's rule: $2.50 normally, $5 on the most confident bets = DraftKings + FanDuel's fair price
+            # (vig removed) is at least 3c above what we pay
+            why_size = ""
+            fair = _books_fair(cfg, title, side)
+            if fair is not None and fair - pay >= cfg.get("real_confident_edge", 0.03):
+                stake = cfg.get("real_stake_confident", 5.0)
+                why_size = "confident: sportsbooks say %.0fc fair, we pay %.0fc" % (fair * 100, pay * 100)
             qty = int(stake // pay)
             if qty < 1 or qty * pay > cash:
                 _log(con, md, slug, title, side, 0, pay, 0, "skipped", None,
@@ -292,7 +299,7 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                     elif got < qty - 1e-9:
                         result = "partly filled"
                 _log(con, md, slug, title, side, n, pay, n * pay, result, oid,
-                     json.dumps(res, default=str)[:400], bot=bot)
+                     ((why_size + " | ") if why_size else "") + json.dumps(res, default=str)[:400], bot=bot)
         finally:
             try:
                 client.close()
@@ -334,6 +341,26 @@ def _filled_qty(res):
     return walk(res)
 
 
+def _books_fair(cfg, title, side):
+    """DraftKings + FanDuel's fair chance (0-1) for our side of a 'who wins' bet, or None."""
+    try:
+        import re
+        import sqlite3
+        import betsum
+        import booklines
+        m = re.match(r"^(.+) to win$", betsum.summary(title, side) or "")
+        path = booklines.db_path(cfg)
+        if not m or not os.path.exists(path):
+            return None
+        bcon = sqlite3.connect(path, timeout=5)
+        try:
+            return booklines.fair_price(bcon, title, m.group(1), time.time())
+        finally:
+            bcon.close()
+    except Exception:
+        return None
+
+
 def _central(ts):
     """Kansas time for the table (the server's clock is UTC)."""
     try:
@@ -371,7 +398,7 @@ def dashboard_card(con, token, esc):
     def btn(m, label):
         if not token or m == md:
             return ""
-        confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $5 per bet, "
+        confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $2.50 a bet ($5 when sportsbooks agree), "
                    "max 15 open, stops for good at half the account.')\"" if m == "live" else "")
         return ("<form method='post' action='/realmode' style='display:inline;margin-right:6px'>"
                 "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
@@ -410,10 +437,10 @@ def dashboard_card(con, token, esc):
     free_now = ra.get("free") if ra.get("free") is not None else None
     value_now = (free_now + open_worth) if free_now is not None else None
     cash = ra.get("cash")
-    stake = 5.0
+    stake = 2.50
     age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
     out = ["<div class='card' style='border-left:4px solid %s;margin:14px 0'>" % color,
-           "<div class='k'>Real money: Rise Holder only · $5 per bet</div>",
+           "<div class='k'>Real money: Rise Holder only · $2.50 a bet, $5 when the sportsbooks agree</div>",
            "<div class='v' style='color:%s'>%s</div>" % (color, {"live": "LIVE", "practice": "PRACTICE (nothing is bought)",
                                                                  "off": "OFF"}.get(md, md)),
            "<div style='font-size:15px;margin:4px 0'>Account value now: <b>%s</b>%s%s</div>" % (
