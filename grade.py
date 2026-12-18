@@ -25,8 +25,22 @@ import tags
 _cache = {"t": 0, "html": "", "busy": False, "stage": "", "started": 0, "rows": 0}
 
 
+_PROGRESS = os.environ.get("GRADE_PROGRESS")      # set when grading runs in its own process
+
+
+def _report():
+    if _PROGRESS:
+        try:
+            import json
+            with open(_PROGRESS, "w") as f:
+                json.dump({"stage": _cache["stage"], "rows": _cache["rows"]}, f)
+        except Exception:
+            pass
+
+
 def _stage(s):
     _cache["stage"] = s
+    _report()
 
 
 def _phi(z):
@@ -139,6 +153,8 @@ def replay(con, days=30):
         n_moves += 1
         if i % 500 == 0:
             _cache["rows"] = n_moves
+            if i % 5000 == 0:
+                _report()
             time.sleep(0.01)
         if not title or paper.COIN_FLIP_WORDS.search(title) or not paper.one_game(title):
             continue
@@ -311,18 +327,36 @@ def _disk(main_path):
 
 
 def _worker(main_path, shadow_path, css, esc):
+    """Grade in a separate process: its memory use can't make the robot restart, and it's freed when done."""
+    import subprocess
+    import sys
+    out = _disk(main_path)
+    env = dict(os.environ, GRADE_PROGRESS=out + ".progress")
     try:
-        html = build(main_path, shadow_path, css, esc)
-        import memtrim
-        memtrim.trim()
-        try:
-            with open(_disk(main_path), "w") as f:      # survives restarts: no more waiting after an update
-                f.write(html)
-        except Exception:
-            pass
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), main_path, shadow_path, out + ".new"],
+                           env=env, capture_output=True, text=True, timeout=1800,
+                           preexec_fn=lambda: os.nice(10), cwd=os.path.dirname(os.path.abspath(__file__)))
+        if r.returncode == 0 and os.path.exists(out + ".new"):
+            os.replace(out + ".new", out)
+            with open(out) as f:
+                html = f.read()
+        else:
+            html = "<p>Bot Lab error (tell Claude): %s</p>" % esc((r.stderr or "no output")[-600:])
+    except subprocess.TimeoutExpired:
+        html = "<p>Bot Lab took over 30 minutes and was stopped (tell Claude).</p>"
     except Exception as e:
         html = "<p>Bot Lab error (tell Claude): %s</p>" % esc(e)
     _cache.update(t=time.time(), html=html, busy=False, stage="")
+
+
+def _live_progress(main_path):
+    try:
+        import json
+        with open(_disk(main_path) + ".progress") as f:
+            d = json.load(f)
+        _cache["stage"], _cache["rows"] = d.get("stage") or _cache["stage"], d.get("rows") or 0
+    except Exception:
+        pass
 
 
 def render(main_path, shadow_path, css, esc):
@@ -332,10 +366,12 @@ def render(main_path, shadow_path, css, esc):
     if (now - _cache["t"] > 900 or not _cache["html"]) and not _cache["busy"]:
         _cache.update(busy=True, started=now, stage="starting", rows=0)
         threading.Thread(target=_worker, args=(main_path, shadow_path, css, esc), daemon=True).start()
+    if _cache["busy"]:
+        _live_progress(main_path)
     if not _cache["html"]:
         try:
             p = _disk(main_path)
-            if now - os.path.getmtime(p) < 12 * 3600:
+            if now - os.path.getmtime(p) < 3 * 86400:
                 with open(p) as f:
                     old = f.read()
                 note = ("<div class='card' style='margin:10px 0'>Showing the last report card (from %.0f min ago) "
@@ -352,3 +388,13 @@ def render(main_path, shadow_path, css, esc):
                                            (now - _cache["started"]) / 60 if _cache["started"] else 0,
                                            _cache["rows"]))
     return _cache["html"]
+
+
+if __name__ == "__main__":
+    # python3 grade.py lab.db shadow.db out.html  (run by _worker in its own process)
+    import html as _html
+    import sys
+    import lab as _lab
+    _page = build(sys.argv[1], sys.argv[2], _lab.CSS, _html.escape)
+    with open(sys.argv[3], "w") as _f:
+        _f.write(_page)
