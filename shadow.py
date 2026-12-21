@@ -80,10 +80,15 @@ LIVE_VARIANTS = [
     ("Lab: LIVE Fade Soccer", "fade", lambda f: f["sport"] == "Soccer"),
 ]
 VETO_BOT = "Lab: Rise + books veto"
+# Books Gap: before a game, buy when Polymarket is cheaper than DraftKings + FanDuel's fair price (vig removed)
+GAP_BOTS = [("Lab: Books Gap 3c", 0.03), ("Lab: Books Gap 5c", 0.05), ("Lab: Books Gap 8c", 0.08)]
 # Hidden test bots that earned a spot on the Home page (fake money): test name -> Home bot name
 PROMOTED = {"Lab: LIVE Rise Soccer": "LIVE Rise Soccer", "Lab: LIVE Fade NBA": "LIVE Fade NBA"}
 LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS + LIVE_VARIANTS}
 LAB_BOTS[VETO_BOT] = "Hidden test bot (fake money): Rise Holder, but skips bets the sportsbooks say are 2c+ overpriced."
+for _n, _g in GAP_BOTS:
+    LAB_BOTS[_n] = ("Hidden test bot (fake money): before a game, buys a team when Polymarket is %.0fc+ cheaper than "
+                    "DraftKings + FanDuel's fair price. Holds to the result." % (_g * 100))
 SHADOW_DB = "shadow.db"
 
 
@@ -175,3 +180,56 @@ class Shadow:
             self.con.commit()
         except Exception as e:
             log.info("shadow update skipped: %s", e)
+        if t - getattr(self, "_gap_t", 0) >= 600:          # Books Gap check every 10 minutes
+            self._gap_t = t
+            try:
+                self._books_gap(parsed, t, full_title, market_url, game_of)
+                self.con.commit()
+            except Exception as e:
+                log.info("books gap skipped: %s", e)
+
+    def _books_gap(self, parsed, t, full_title, market_url, game_of):
+        import os
+        import re
+        import betsum
+        import booklines
+        path = booklines.db_path(self.cfg)
+        if not os.path.exists(path):
+            return
+        bcon = sqlite3.connect(path, timeout=5)
+        try:
+            markets = parsed.values() if isinstance(parsed, dict) else parsed
+            for p in markets:
+                if (p.get("category") or "").lower() != "sports" or p.get("tt"):
+                    continue
+                title = full_title(p["slug"], p.get("title") or "")
+                if paper.COIN_FLIP_WORDS.search(title or "") or not paper.one_game(title):
+                    continue
+                if p.get("ask") is None or p.get("bid") is None or p["ask"] - p["bid"] > 0.03:
+                    continue
+                start = paper.parse_ts(p.get("game_start"))
+                if not start or start < t + 1800 or start > t + 3 * 86400 or self.desk.is_live(p, title, t):
+                    continue
+                best = None
+                for side in ("YES", "NO"):
+                    m = re.match(r"^(.+) to win$", betsum.summary(title, side) or "")
+                    if not m:
+                        continue
+                    fair = booklines.fair_price(bcon, title, m.group(1), t)
+                    if fair is None:
+                        continue
+                    pay = p["ask"] if side == "YES" else 1 - p["bid"]
+                    if not 0.05 <= pay <= 0.90:
+                        continue
+                    if best is None or fair - pay > best[0]:
+                        best = (fair - pay, side, fair, pay)
+                if not best:
+                    continue
+                for name, gap in GAP_BOTS:
+                    if best[0] >= gap:
+                        self.desk.buy(name, p, best[1], None,
+                                      "sportsbooks say %.0fc fair, Polymarket sells it for %.0fc" % (
+                                          best[2] * 100, best[3] * 100),
+                                      t, title, market_url(p["slug"]), game_of(p["slug"]) if game_of else None)
+        finally:
+            bcon.close()
