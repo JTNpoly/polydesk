@@ -82,10 +82,20 @@ LIVE_VARIANTS = [
 VETO_BOT = "Lab: Rise + books veto"
 # Books Gap: before a game, buy when Polymarket is cheaper than DraftKings + FanDuel's fair price (vig removed)
 GAP_BOTS = [("Lab: Books Gap 3c", 0.03), ("Lab: Books Gap 5c", 0.05), ("Lab: Books Gap 8c", 0.08)]
+GAP_SPORTS = ["NBA", "College", "NFL", "NHL", "Soccer"]           # Books Gap 3c, split by sport
+GAP_SPORT_BOTS = {sp: "Lab: Books Gap %s (3c)" % sp for sp in GAP_SPORTS}
+LAST_HOUR_BOT = "Lab: Books Gap last hour (3c)"
+MOVED_BOT = "Lab: Books Moved"
 # Hidden test bots that earned a spot on the Home page (fake money): test name -> Home bot name
 PROMOTED = {"Lab: LIVE Rise Soccer": "LIVE Rise Soccer", "Lab: LIVE Fade NBA": "LIVE Fade NBA"}
 LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS + LIVE_VARIANTS}
 LAB_BOTS[VETO_BOT] = "Hidden test bot (fake money): Rise Holder, but skips bets the sportsbooks say are 2c+ overpriced."
+for _sp, _n in GAP_SPORT_BOTS.items():
+    LAB_BOTS[_n] = "Hidden test bot (fake money): Books Gap 3c, %s games only." % _sp
+LAB_BOTS[LAST_HOUR_BOT] = ("Hidden test bot (fake money): Books Gap 3c, but only in the last hour before a game "
+                           "(when sportsbook prices are sharpest).")
+LAB_BOTS[MOVED_BOT] = ("Hidden test bot (fake money): DraftKings/FanDuel just raised a team's chance 3c+ and "
+                       "Polymarket hasn't caught up (2c+ cheaper than the new fair price): buy before it does.")
 for _n, _g in GAP_BOTS:
     LAB_BOTS[_n] = ("Hidden test bot (fake money): before a game, buys a team when Polymarket is %.0fc+ cheaper than "
                     "DraftKings + FanDuel's fair price. Holds to the result." % (_g * 100))
@@ -198,6 +208,7 @@ class Shadow:
             return
         bcon = sqlite3.connect(path, timeout=5)
         try:
+            moved = booklines.recent_up_moves(bcon, t - 1200)     # sportsbook moves in the last 20 minutes
             markets = parsed.values() if isinstance(parsed, dict) else parsed
             for p in markets:
                 if (p.get("category") or "").lower() != "sports" or p.get("tt"):
@@ -208,8 +219,9 @@ class Shadow:
                 if p.get("ask") is None or p.get("bid") is None or p["ask"] - p["bid"] > 0.03:
                     continue
                 start = paper.parse_ts(p.get("game_start"))
-                if not start or start < t + 1800 or start > t + 3 * 86400 or self.desk.is_live(p, title, t):
+                if not start or start < t + 300 or start > t + 3 * 86400 or self.desk.is_live(p, title, t):
                     continue
+                sport = (tags.tag_of(title or "", p.get("slug") or "") or ("Other",))[0]
                 best = None
                 for side in ("YES", "NO"):
                     m = re.match(r"^(.+) to win$", betsum.summary(title, side) or "")
@@ -222,14 +234,22 @@ class Shadow:
                     if not 0.05 <= pay <= 0.90:
                         continue
                     if best is None or fair - pay > best[0]:
-                        best = (fair - pay, side, fair, pay)
+                        best = (fair - pay, side, fair, pay, booklines._words(m.group(1)))
                 if not best:
                     continue
-                for name, gap in GAP_BOTS:
-                    if best[0] >= gap:
-                        self.desk.buy(name, p, best[1], None,
-                                      "sportsbooks say %.0fc fair, Polymarket sells it for %.0fc" % (
-                                          best[2] * 100, best[3] * 100),
-                                      t, title, market_url(p["slug"]), game_of(p["slug"]) if game_of else None)
+                url, game = market_url(p["slug"]), (game_of(p["slug"]) if game_of else None)
+                why = "sportsbooks say %.0fc fair, Polymarket sells it for %.0fc" % (best[2] * 100, best[3] * 100)
+                names = []
+                if start >= t + 1800:
+                    names += [name for name, gap in GAP_BOTS if best[0] >= gap]
+                    if sport in GAP_SPORT_BOTS and best[0] >= 0.03:
+                        names.append(GAP_SPORT_BOTS[sport])
+                if start < t + 3600 and best[0] >= 0.03:
+                    names.append(LAST_HOUR_BOT)                  # 5-60 minutes before the start
+                if best[0] >= 0.02 and any(w & best[4] for w, _d in moved):
+                    names.append(MOVED_BOT)
+                for name in names:
+                    self.desk.buy(name, p, best[1], None, why + (" (books just moved)" if name == MOVED_BOT else ""),
+                                  t, title, url, game)
         finally:
             bcon.close()

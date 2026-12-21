@@ -81,6 +81,10 @@ def _setup(con):
         side TEXT, team TEXT, prob REAL, seen_ts REAL,
         PRIMARY KEY (event_id, book, side))""")
     con.execute("CREATE INDEX IF NOT EXISTS lines_start ON lines(start_ts)")
+    # every time a sportsbook moves a team's chance 3c+ between sweeps (for the "Books Moved" test bot)
+    con.execute("""CREATE TABLE IF NOT EXISTS moves (
+        event_id TEXT, book TEXT, team TEXT, old REAL, new REAL, ts REAL, start_ts REAL)""")
+    con.execute("CREATE INDEX IF NOT EXISTS moves_ts ON moves(ts)")
     con.commit()
 
 
@@ -121,6 +125,12 @@ def sweep(key, con):
                 continue
             lg = str(r.get("league") or r.get("sport") or "?").lower()
             seen.add(lg)
+            prev = con.execute("SELECT prob FROM lines WHERE event_id=? AND book=? AND side=?",
+                               (str(r.get("event_id")), str(r.get("sportsbook")), side)).fetchone()
+            if prev and side != "draw" and abs(float(prob) - prev[0]) >= 0.03:
+                con.execute("INSERT INTO moves VALUES (?,?,?,?,?,?,?)", (
+                    str(r.get("event_id")), str(r.get("sportsbook")), r.get("selection"), prev[0], float(prob),
+                    now, start))
             con.execute("INSERT OR REPLACE INTO lines VALUES (?,?,?,?,?,?,?,?,?,?)", (
                 str(r.get("event_id")), str(r.get("sportsbook")), lg, r.get("home_team"), r.get("away_team"),
                 start, side, r.get("selection"), float(prob), now))
@@ -133,6 +143,7 @@ def sweep(key, con):
             break
     STATE["leagues"] = sorted(seen)
     con.execute("DELETE FROM lines WHERE start_ts < ?", (now - 60 * 86400,))
+    con.execute("DELETE FROM moves WHERE ts < ?", (now - 14 * 86400,))
     con.commit()
     return rows
 
@@ -219,3 +230,13 @@ def status():
     s = dict(STATE)
     s.pop("started", None)
     return s
+
+
+def recent_up_moves(bcon, since):
+    """Teams whose sportsbook chance went UP 3c+ recently: list of (team words, how much)."""
+    out = []
+    for team, old, new in bcon.execute("SELECT team, old, new FROM moves WHERE ts >= ? AND new > old", (since,)):
+        w = _words(team)
+        if w:
+            out.append((w, new - old))
+    return out
