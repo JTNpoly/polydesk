@@ -82,7 +82,8 @@ LIVE_VARIANTS = [
 VETO_BOT = "Lab: Rise + books veto"
 # Books Gap: before a game, buy when Polymarket is cheaper than DraftKings + FanDuel's fair price (vig removed)
 GAP_BOTS = [("Lab: Books Gap 3c", 0.03), ("Lab: Books Gap 5c", 0.05), ("Lab: Books Gap 8c", 0.08)]
-GAP_SPORTS = ["NBA", "College", "NFL", "NHL", "Soccer"]           # Books Gap 3c, split by sport
+GAP_SPORTS = ["NBA", "College", "NFL", "NHL", "Soccer", "Tennis", "Other"]   # Books Gap 3c, split by sport
+GAP_PRICE_BOTS = [("Lab: Books Gap underdogs (3c)", 0.05, 0.45), ("Lab: Books Gap favorites (3c)", 0.55, 0.90)]
 GAP_SPORT_BOTS = {sp: "Lab: Books Gap %s (3c)" % sp for sp in GAP_SPORTS}
 LAST_HOUR_BOT = "Lab: Books Gap last hour (3c)"
 MOVED_BOT = "Lab: Books Moved"
@@ -95,6 +96,8 @@ LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ 
 LAB_BOTS[VETO_BOT] = "Hidden test bot (fake money): Rise Holder, but skips bets the sportsbooks say are 2c+ overpriced."
 for _sp, _n in GAP_SPORT_BOTS.items():
     LAB_BOTS[_n] = "Hidden test bot (fake money): Books Gap 3c, %s games only." % _sp
+for _n, _lo, _hi in GAP_PRICE_BOTS:
+    LAB_BOTS[_n] = "Hidden test bot (fake money): Books Gap 3c, only teams priced %.0f-%.0fc." % (_lo * 100, _hi * 100)
 LAB_BOTS[LAST_HOUR_BOT] = ("Hidden test bot (fake money): Books Gap 3c, but only in the last hour before a game "
                            "(when sportsbook prices are sharpest).")
 for _n, _sp, _lo, _hi in DOG_BOTS:
@@ -257,8 +260,9 @@ class Shadow:
                 names = []
                 if start >= t + 1800:
                     names += [name for name, gap in GAP_BOTS if best[0] >= gap]
-                    if sport in GAP_SPORT_BOTS and best[0] >= 0.03:
-                        names.append(GAP_SPORT_BOTS[sport])
+                    if best[0] >= 0.03:
+                        names.append(GAP_SPORT_BOTS.get(sport, GAP_SPORT_BOTS["Other"]))
+                        names += [n for n, lo, hi in GAP_PRICE_BOTS if lo <= best[3] <= hi]
                 if start < t + 3600 and best[0] >= 0.03:
                     names.append(LAST_HOUR_BOT)                  # 5-60 minutes before the start
                 if best[0] >= 0.02 and any(w & best[4] for w, _d in moved):
