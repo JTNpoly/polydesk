@@ -403,7 +403,7 @@ def dashboard_card(con, token, esc):
     def btn(m, label):
         if not token or m == md:
             return ""
-        confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $2.50 a bet ($5 when sportsbooks agree), "
+        confirm = (" onclick=\"return confirm('Turn on REAL MONEY betting? Rise Holder only, $5 a bet, "
                    "max 15 open, stops for good at half the account.')\"" if m == "live" else "")
         return ("<form method='post' action='/realmode' style='display:inline;margin-right:6px'>"
                 "<input type='hidden' name='m' value='%s'><input type='hidden' name='t' value='%s'>"
@@ -442,13 +442,13 @@ def dashboard_card(con, token, esc):
     free_now = ra.get("free") if ra.get("free") is not None else None
     value_now = (free_now + open_worth) if free_now is not None else None
     cash = ra.get("cash")
-    stake = 2.50
+    stake = 5.0
     age = (time.time() - ra["t"]) / 60 if ra.get("t") else None
     since = (value_now - st["start_value"]) if (st.get("start_value") and value_now is not None) else None
     shown = value_now if value_now is not None else cash
     mode_word = {"live": "LIVE", "practice": "Practice (nothing is bought)", "off": "Off"}.get(md, md)
     out = ["<div class='card realcard' style='margin:14px 0;box-shadow:inset 3px 0 0 %s'>" % color,
-           "<div class='k'>Real money · Rise Holder · $2.50 a bet, $5 when the sportsbooks like the price "
+           "<div class='k'>Real money · Rise Holder · $5 a bet "
            "<span class='badge' style='margin-left:6px;background:transparent;border:1px solid %s;color:%s'>%s</span></div>"
            % (color, color, esc(mode_word)),
            "<div style='display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-top:4px'>"
