@@ -86,6 +86,9 @@ GAP_SPORTS = ["NBA", "College", "NFL", "NHL", "Soccer"]           # Books Gap 3c
 GAP_SPORT_BOTS = {sp: "Lab: Books Gap %s (3c)" % sp for sp in GAP_SPORTS}
 LAST_HOUR_BOT = "Lab: Books Gap last hour (3c)"
 MOVED_BOT = "Lab: Books Moved"
+# Checking the Edge Finder's too-good-to-be-true underdog rules with real order books (before games only)
+DOG_BOTS = [("Lab: Underdog Tennis 10-25c", "Tennis", 0.10, 0.25), ("Lab: Underdog any sport 2-10c", None, 0.02, 0.10),
+            ("Lab: Underdog NBA 2-10c", "NBA", 0.02, 0.10)]
 # Hidden test bots that earned a spot on the Home page (fake money): test name -> Home bot name
 PROMOTED = {"Lab: LIVE Rise Soccer": "LIVE Rise Soccer", "Lab: LIVE Fade NBA": "LIVE Fade NBA"}
 LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS + LIVE_VARIANTS}
@@ -94,6 +97,10 @@ for _sp, _n in GAP_SPORT_BOTS.items():
     LAB_BOTS[_n] = "Hidden test bot (fake money): Books Gap 3c, %s games only." % _sp
 LAB_BOTS[LAST_HOUR_BOT] = ("Hidden test bot (fake money): Books Gap 3c, but only in the last hour before a game "
                            "(when sportsbook prices are sharpest).")
+for _n, _sp, _lo, _hi in DOG_BOTS:
+    LAB_BOTS[_n] = ("Hidden test bot (fake money): checks an Edge Finder rule for real. Before a game, buys the "
+                    "underdog %sat %.0f-%.0fc if real sellers are there. Holds to the result." % (
+                        (_sp + " ") if _sp else "", _lo * 100, _hi * 100))
 LAB_BOTS[MOVED_BOT] = ("Hidden test bot (fake money): DraftKings/FanDuel just raised a team's chance 3c+ and "
                        "Polymarket hasn't caught up (2c+ cheaper than the new fair price): buy before it does.")
 for _n, _g in GAP_BOTS:
@@ -222,6 +229,14 @@ class Shadow:
                 if not start or start < t + 300 or start > t + 3 * 86400 or self.desk.is_live(p, title, t):
                     continue
                 sport = (tags.tag_of(title or "", p.get("slug") or "") or ("Other",))[0]
+                if p["ask"] - p["bid"] <= 0.04 and start >= t + 1800:
+                    for side in ("YES", "NO"):
+                        pay = p["ask"] if side == "YES" else 1 - p["bid"]
+                        for name, sp, lo, hi in DOG_BOTS:
+                            if lo <= pay <= hi and (sp is None or sp == sport):
+                                self.desk.buy(name, p, side, None, "underdog at %.0fc before the game" % (pay * 100),
+                                              t, title, market_url(p["slug"]),
+                                              game_of(p["slug"]) if game_of else None)
                 best = None
                 for side in ("YES", "NO"):
                     m = re.match(r"^(.+) to win$", betsum.summary(title, side) or "")

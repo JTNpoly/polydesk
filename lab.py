@@ -807,7 +807,9 @@ class Lab:
                     continue
                 if not (0.02 < p["mid"] < 0.98) or p["ask"] - p["bid"] > 0.04:
                     continue
-                when = paper.parse_ts(p.get("game_start")) or paper.parse_ts(p.get("end"))
+                # only real game start times: "market end" can be after a match already started, and a live
+                # match's stale prices made some Edge Finder rules look far too good
+                when = paper.parse_ts(p.get("game_start"))
                 if not when or not (0 < when - tn < 4 * 86400):
                     continue
                 self._photo_seen[slug] = tn
