@@ -1379,12 +1379,16 @@ LIVE_JS = NAV_JS + """<script>
 
 # The top menu, in plain words (hover a tab to see what it's for). Replaces each page's own menu.
 NAV_TABS = [
-    ("/", "Home", "Your money, your bots and the real-money bets"),
+    ("/", "Home", "Your money at a glance: real account and pretend wallet"),
+    ("/real", "Real money", "Rise Holder's real bets, every one, with results"),
+    ("/bots", "Bots", "Every bot: switch them on or off, see how each is doing"),
     ("/schedule", "My bets", "Every open bet, sorted by when the game starts"),
+    ("/history", "Bet history", "Open and finished pretend bets, and where each bot's profit came from"),
     ("/pnl", "P&amp;L", "How each bot's profit changed over time"),
     ("/lab", "Bot report card", "Which bots have a real edge and which are just lucky"),
     ("/edge", "Edge Finder", "Test betting ideas (like college football underdogs) on past games"),
     ("/prices", "Live prices", "Search every Polymarket market and its price"),
+    ("/signals", "Signals", "Behind the scenes: price jumps, scoreboard, other exchanges, phone alerts"),
     ("/check", "Self-check", "Is the robot working? Copy this page to Claude"),
 ]
 NAV_HTML = "<nav>%s</nav>" % "".join("<a href='%s' title=\"%s\">%s</a>" % t for t in
@@ -1402,14 +1406,14 @@ body{font-family:Barlow,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;backgr
   font-size:14.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
 
 /* ---------- top bar ---------- */
-header{position:sticky;top:0;z-index:5;padding:0 32px;height:60px;display:flex;gap:28px;align-items:center;flex-wrap:nowrap;
+header{position:sticky;top:0;z-index:5;padding:0 28px;height:60px;display:flex;gap:22px;align-items:center;flex-wrap:nowrap;
   background:rgba(15,21,28,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
 h1{font-family:'Barlow Condensed',sans-serif;font-size:23px;font-weight:700;margin:0;letter-spacing:.4px;
   display:flex;align-items:center;gap:10px;white-space:nowrap}
 h1::before{content:'PD';display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
   border-radius:7px;background:var(--amber);color:var(--night);font:700 12.5px Barlow,Arial,sans-serif;letter-spacing:.3px}
 nav{display:flex;gap:2px;height:100%}
-nav a{color:var(--dug);text-decoration:none;font-size:14.5px;font-weight:600;padding:0 12px;display:flex;align-items:center;
+nav a{color:var(--dug);text-decoration:none;font-size:14px;font-weight:600;padding:0 10px;white-space:nowrap;display:flex;align-items:center;
   border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s}
 nav a:hover{color:var(--chalk)}
 nav a.here{color:var(--chalk);border-bottom-color:var(--amber)}
@@ -1537,6 +1541,7 @@ form.search button{font:600 14px Barlow,sans-serif;background:var(--amber);color
 pre.diary{background:var(--stand);border:1px solid var(--line);padding:14px 16px;font-size:12.5px;white-space:pre-wrap;max-width:1040px}
 
 /* ---------- phones ---------- */
+@media (max-width:1250px){nav a{padding:0 7px;font-size:13.5px}}
 @media (max-width:900px){header{height:auto;flex-wrap:wrap;padding:10px 16px;gap:6px 14px}nav{height:auto;flex-wrap:wrap}
   nav a{padding:6px 9px;border-bottom:0;border-radius:6px}nav a.here{background:var(--stand2);box-shadow:inset 0 -2px 0 var(--amber)}
   header .status{margin-left:0;width:100%;font-size:12px}th{top:0}}
@@ -1758,16 +1763,21 @@ def luck_meter(con, bot):
         score, n, c, txt, (" <span class='muted'>(" + note[2:] + ")</span>") if note else "")
 
 
-def render_wallet(con):
+def render_wallet(con, section="home"):
+    """section: home (real money + pretend wallet), real, bots, history (sportsbook picker, open/finished bets)."""
     out = []
     try:
         import real as _real
         out.append(_real.dashboard_card(con, SWITCH_TOKEN["v"], esc))
     except Exception as e:
         out.append("<p class='muted'>Real money box error (tell Claude): %s</p>" % esc(e))
+    real_html = "".join(out)
+    if section == "real":
+        return real_html
+    out = []
     start = con.execute("SELECT v FROM paper_wallet WHERE k='start'").fetchone()
     if not start:
-        return "<h2>Pretend wallet</h2><p class='muted'>Starting up...</p>"
+        return (real_html if section == "home" else "") + "<p class='muted'>Starting up...</p>"
     start = start[0]
     cash = con.execute("SELECT COALESCE(SUM(v),0) FROM paper_wallet WHERE k LIKE 'cash:%'").fetchone()[0]
     held = con.execute("SELECT COALESCE(SUM(qty*mark_px),0), COUNT(*) FROM paper_positions "
@@ -1825,6 +1835,10 @@ def render_wallet(con):
         log.warning("chart problem: %s", e)
         out.append(equity_svg(pts[-2000:], start))
 
+    wallet_html = "".join(out)
+    if section == "home":
+        return real_html + wallet_html
+    out = []
     out.append("<h2>Bots</h2><p class='muted'>Each bot has its own pretend wallet, like separate players at a table, "
                "so their bets never cancel each other out. <b>Luck meter:</b> after 20+ finished bets, says whether "
                "a bot's result is probably real or could just be luck.</p>")
@@ -1869,7 +1883,7 @@ def render_wallet(con):
                 "<div class='brow'><div class='bwin'>%s</div><div class='bspark'>%s</div></div>"
                 "<div class='bluck'>%s</div>%s"
                 "<div class='bjob' title='%s'>%s</div></div>") % (
-            "" if on else " off", urllib.parse.quote(bot), esc(bot), switch_button(bot, on, "/"),
+            "" if on else " off", urllib.parse.quote(bot), esc(bot), switch_button(bot, on, "/bots"),
             cls(b_pnl), "+" if b_pnl >= 0 else "-", "{:,.2f}".format(abs(b_pnl)), 100 * b_pnl / b_start,
             "{:,.2f}".format(value), n_open, n_closed,
             ("win " + win_bar(wins, n_closed)) if n_closed else "<span class='muted'>win % -</span>", sp,
@@ -1891,6 +1905,9 @@ def render_wallet(con):
             "%s (buy at %.0fc, then sell at %.0fc)" % (
                 ("<a href='%s' target='_blank'>%s</a>" % (esc(r[1]), esc(r[0][:60]))) if r[1] else esc(r[0][:60]),
                 r[2] * 100, r[3] * 100) for r in offers))
+    if section == "bots":
+        return "".join(out)
+    out = []
     sh = con.execute("SELECT v FROM status WHERE k='sharp'").fetchone()
     sh = json.loads(sh[0]) if sh and sh[0] else None
     if sh:
@@ -2035,7 +2052,7 @@ def render_prices(cfg, query):
     return "".join(out)
 
 
-def render_dashboard(cfg):
+def render_dashboard(cfg, part="home"):
     con = db_connect(cfg["db_path"])
     try:
         st = {r["k"]: r["v"] for r in con.execute("SELECT k, v FROM status")}
@@ -2056,12 +2073,13 @@ def render_dashboard(cfg):
             state = "<span class='neg'>not scanning</span>"
         out = ["<!doctype html><html><head><meta charset='utf-8'>",
                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
-               "<title>Poly Desk</title>",
+               "<title>%s - Poly Desk</title>" % {"home": "Home", "real": "Real money", "bots": "Bots",
+                                                  "history": "Bet history", "signals": "Signals"}.get(part, "Home"),
                "<style>%s</style></head><body>" % CSS]
         out.append("<header><h1>Poly Desk</h1><nav><a href='/'>Dashboard</a><a href='/pnl'>P&amp;L</a><a href='/schedule'>Bet schedule</a><a href='/edge'>Edge Finder</a><a href='/lab'>Bot Lab</a><a href='/prices'>Live prices</a><a href='/check'>Self-check</a></nav>")
-        out.append("<span class='muted status'>%s &middot; %s markets tracked &middot; last scan %s (%ss)</span>"
-                   "<span class='muted' id='live' style='margin-left:auto'>live</span>" % (
-            state, esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-"))))
+        out.append("<span class='muted status' title='%s markets tracked, last scan %s (%ss)'>%s</span>"
+                   "<span class='muted' id='live' style='display:none'>live</span>" % (
+            esc(st.get("markets_tracked", "0")), esc(iso(last)), esc(st.get("cycle_seconds", "-")), state))
         out.append("</header><main>")
         if st.get("scan_progress") and not finished_ok:
             out.append("<div class='note'>Scanning: %s</div>" % esc(st["scan_progress"]))
@@ -2069,10 +2087,20 @@ def render_dashboard(cfg):
             out.append("<div class='err'>Last error: %s</div>" % esc(st["last_error"]))
 
         n_sig = con.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
-        out.append(render_wallet(con))
-        # Everything below is research detail: tucked away so Home shows money and bots first
-        out.append("<details class='paused' style='margin-top:36px'><summary>Behind the scenes: phone alerts, "
-                   "signals, scoreboard, other exchanges</summary>")
+        if part != "signals":
+            if part == "real":
+                out.append("<h2>Real money</h2>")
+            out.append(render_wallet(con, part))
+            if part == "real":
+                try:
+                    import real as _real
+                    out.append(_real.full_table(con, esc))
+                except Exception as e:
+                    out.append("<p class='muted'>Real bets list error (tell Claude): %s</p>" % esc(e))
+            out.append("</main>" + LIVE_JS + "</body></html>")
+            return "".join(out)
+        out.append("<h2>Signals</h2><p class='muted'>Behind the scenes: what the robot watches. Phone alerts, the "
+                   "signal scoreboard, the latest price jumps and other exchanges.</p>")
         if cfg.get("ntfy_topic"):
             out.append("<div class='note'>📱 <b>Phone alerts:</b> in the free <b>ntfy</b> app, "
                        "tap <b>+</b> and subscribe to <code>%s</code>. "
@@ -2179,7 +2207,6 @@ def render_dashboard(cfg):
         out.append("</table>")
         out.append("<p class='muted'>Read-only research tool. It places no trades. Not financial advice. "
                    "API requests: %s, errors: %s.</p>" % (esc(st.get("api_requests", 0)), esc(st.get("api_errors", 0))))
-        out.append("</details>")
         out.append("</main>" + LIVE_JS + "</body></html>")
         return "".join(out)
     finally:
@@ -2231,7 +2258,8 @@ def make_handler(cfg):
                     con.close()
                 log.info("dashboard: real money mode -> %s", m.upper())
                 self.send_response(303)
-                self.send_header("Location", "/")
+                ref = self.headers.get("Referer") or ""
+                self.send_header("Location", "/real" if ref.rstrip("/").endswith("/real") else "/")
                 self.end_headers()
                 return
             bot = (form.get("bot") or [""])[0]
@@ -2365,6 +2393,13 @@ def make_handler(cfg):
                         "== Markets with short names ==\n" + "\n\n".join(items or ["none yet"]) +
                         "".join("\n\n== %s ==\n%s" % (k, v) for k, v in raw.items())).encode()
                 ctype = "text/plain; charset=utf-8"
+            elif self.path.split("?")[0] in ("/real", "/bots", "/history", "/signals"):
+                try:
+                    body = render_dashboard(cfg, self.path.split("?")[0][1:]).encode("utf-8")
+                except Exception as e:
+                    log.exception("page error")
+                    body = ("Page error: %s" % esc(e)).encode()
+                ctype = "text/html; charset=utf-8"
             else:
                 try:
                     body = render_dashboard(cfg).encode("utf-8")

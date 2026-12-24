@@ -485,6 +485,7 @@ def dashboard_card(con, token, esc):
                            (" <span class='muted'>(%s)</span>" % esc(_why(note)))
                            if status in ("skipped", "not filled", "rejected", "error", "STOPPED") and note else ""))
         out.append("</table></details>")
+        out.append("<p style='margin:6px 0 0;font-size:13px'><a href='/real'>See every real bet and its result</a></p>")
     else:
         out.append("<p class='muted' style='font-size:13px'>%s</p>" % {
             "live": "No real bets yet. The next Rise Holder bet will use real money.",
@@ -492,4 +493,35 @@ def dashboard_card(con, token, esc):
                         "preview (no money moves).",
         }.get(md, "Real betting is Off: nothing is bought or checked."))
     out.append("</div>")
+    return "".join(out)
+
+
+def full_table(con, esc, limit=200):
+    """Every real bet (newest first) with how it ended, for the Real money page."""
+    rows = con.execute(
+        "SELECT r.ts, r.title, r.side, r.qty, r.price, r.cost, r.status, r.note, "
+        "(SELECT m.settle FROM markets m WHERE m.slug=r.slug) FROM real_orders r WHERE r.mode='live' "
+        "ORDER BY r.ts DESC LIMIT ?", (limit,)).fetchall()
+    if not rows:
+        return "<p class='muted'>No real bets yet.</p>"
+    out = ["<h2>All real bets</h2><p class='muted'>Newest first. Skipped bets show why. \"Result\" counts a bet once "
+           "its game is over.</p><table><tr><th>When</th><th>Bet</th><th>Side</th><th class='n'>Contracts</th>"
+           "<th class='n'>Price</th><th class='n'>Cost</th><th>Status</th><th class='n'>Result</th></tr>"]
+    for ts, title, side, qty, px, cost, status, note, settle in rows:
+        res = ""
+        if status in ("filled", "partly filled"):
+            if settle is None:
+                res = "<span class='muted'>open</span>"
+            else:
+                got = (qty or 0) * (settle if side == "YES" else 1 - settle)
+                pnl = got - (cost or 0)
+                res = "<span class='%s'>%s$%.2f</span>" % ("pos" if pnl >= 0 else "neg", "+" if pnl >= 0 else "-", abs(pnl))
+        why = (" <span class='muted'>(%s)</span>" % esc(_why(note))) if status in (
+            "skipped", "not filled", "rejected", "error", "STOPPED") and note else ""
+        out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%.0f</td><td class='n'>%s</td>"
+                   "<td class='n'>%s</td><td>%s%s</td><td class='n'>%s</td></tr>" % (
+                       _central(ts), esc((title or "")[:70]), esc(side), qty or 0,
+                       ("%.0fc" % (px * 100)) if px else "-", ("$%.2f" % cost) if cost else "-",
+                       esc(status), why, res))
+    out.append("</table>")
     return "".join(out)
