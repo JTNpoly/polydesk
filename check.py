@@ -176,6 +176,8 @@ def self_check(cfg, db_connect):
             "LEFT JOIN markets m ON m.slug=p.slug WHERE p.opened_ts > ? AND (p.exit_why IS NULL OR "
             "p.exit_why NOT LIKE 'cancelled%')", (now - 86400,)).fetchall()
         esports = _re.compile(r"ebasketball|efootball|ehockey|esoccer|ebattles|esports|nba ?2k|madden|"
+                              r"\b(?:game|map) \d+ winner\b|counter.?strike|\bcs2\b|valorant|league of legends|"
+                              r"\bdota\b|overwatch|rocket league|natus vincere|"
                               r"\(\w{3,}\) vs\.? [^()\-]+\(\w{3,}\)", _re.I)
         game_bots = ("Sharp Picker", "Sharp Picker Lite", "Steam Chaser", "ESPN Odds Picker", "Revenge Bot",
                      "Rise Holder", "Dip Holder", "CFB Dog Bot", "CBB Home Value Bot", "Injury News Bot",
