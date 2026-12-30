@@ -58,6 +58,16 @@ VARIANTS += [
     ("Lab: Rise NBA props", "follow", lambda f: f["sport"] == "NBA" and f["kind"] == "prop"),
     ("Lab: Rise college winners", "follow", lambda f: f["sport"] == "College" and f["kind"] == "winner"),
     ("Lab: Rise NBA coin flips", "follow", lambda f: f["sport"] == "NBA" and 0.35 <= f["price"] <= 0.65),
+    # Dec 29 clones of the winners: same idea, slightly different rule, to find the strongest version
+    ("Lab: Fade NBA jumps (6c+)", "fade", lambda f: f["sport"] == "NBA" and f["move"] >= 6),
+    ("Lab: Fade NBA huge jumps (12c+)", "fade", lambda f: f["sport"] == "NBA" and f["move"] >= 12),
+    ("Lab: Fade NBA big jumps, last 12h", "fade",
+     lambda f: f["sport"] == "NBA" and f["move"] >= 8 and f["hrs"] is not None and f["hrs"] < 12),
+    ("Lab: Fade NBA big jumps, winner bets", "fade",
+     lambda f: f["sport"] == "NBA" and f["move"] >= 8 and f["kind"] == "winner"),
+    ("Lab: Rise totals NBA", "follow", lambda f: f["kind"] == "total" and f["sport"] == "NBA"),
+    ("Lab: Rise totals College", "follow", lambda f: f["kind"] == "total" and f["sport"] == "College"),
+    ("Lab: Rise totals big jumps (8c+)", "follow", lambda f: f["kind"] == "total" and f["move"] >= 8),
 ]
 # Live-game test bots: same 5c+ jump trigger, but DURING the game (prices swing a lot more).
 # f["kind"], f["sport"], f["move"], f["price"] as above.
@@ -80,6 +90,17 @@ LIVE_VARIANTS = [
     ("Lab: LIVE Fade Soccer", "fade", lambda f: f["sport"] == "Soccer"),
 ]
 VETO_BOT = "Lab: Rise + books veto"
+AGREE_BOT = "Lab: Rise + books agree"            # only when the sportsbooks say it's UNDER-priced (1c+)
+SIZED_RISE_BOT = "Lab: Rise, bet more when sure"   # big stake if books say 3c+ cheap, small stake otherwise
+SIZED_GAP_BOT = "Lab: Books Gap, bet more when sure"
+BIG_STAKE, SMALL_STAKE = 50.0, 15.0              # fake dollars (normal test bet is $25)
+MAX_REAL_GAP = 0.12     # a "gap" bigger than 12c is almost always a matching mistake, not a gift: skip it
+COLLEGE_CLONES = [      # (name, smallest gap, lowest price, highest price, only within N hours or None)
+    ("Lab: Books Gap College (5c)", 0.05, 0.05, 0.90, None),
+    ("Lab: Books Gap College underdogs (3c)", 0.03, 0.05, 0.45, None),
+    ("Lab: Books Gap College favorites (3c)", 0.03, 0.55, 0.90, None),
+    ("Lab: Books Gap College last 6 hours (3c)", 0.03, 0.05, 0.90, 6),
+]
 # Books Gap: before a game, buy when Polymarket is cheaper than DraftKings + FanDuel's fair price (vig removed)
 GAP_BOTS = [("Lab: Books Gap 3c", 0.03), ("Lab: Books Gap 5c", 0.05), ("Lab: Books Gap 8c", 0.08)]
 GAP_SPORTS = ["NBA", "College", "NFL", "NHL", "Soccer", "Tennis", "Other"]   # Books Gap 3c, split by sport
@@ -93,6 +114,14 @@ DOG_BOTS = [("Lab: Underdog Tennis 10-25c", "Tennis", 0.10, 0.25), ("Lab: Underd
 # Hidden test bots that earned a spot on the Home page (fake money): test name -> Home bot name
 PROMOTED = {"Lab: LIVE Rise Soccer": "LIVE Rise Soccer", "Lab: LIVE Fade NBA": "LIVE Fade NBA"}
 LAB_BOTS = {name: "Hidden test bot (fake money): %s." % name[5:] for name, _, _ in VARIANTS + LIVE_VARIANTS}
+LAB_BOTS[AGREE_BOT] = ("Hidden test bot (fake money): Rise Holder, but ONLY bets when DraftKings + FanDuel say "
+                       "Polymarket's price is at least 1c too cheap.")
+LAB_BOTS[SIZED_RISE_BOT] = ("Hidden test bot (fake money): Rise Holder that bets $50 when the sportsbooks say it's 3c+ "
+                            "too cheap, $15 otherwise, and skips it when they say it's 2c+ too expensive.")
+LAB_BOTS[SIZED_GAP_BOT] = ("Hidden test bot (fake money): Books Gap that bets $50 on gaps of 8c or more and $15 on "
+                           "gaps of 3-7c.")
+for _n, _g, _lo, _hi, _h in COLLEGE_CLONES:
+    LAB_BOTS[_n] = "Hidden test bot (fake money): copy of Books Gap College with one rule changed: %s." % _n.split("College ", 1)[1]
 LAB_BOTS[VETO_BOT] = "Hidden test bot (fake money): Rise Holder, but skips bets the sportsbooks say are 2c+ overpriced."
 for _sp, _n in GAP_SPORT_BOTS.items():
     LAB_BOTS[_n] = "Hidden test bot (fake money): Books Gap 3c, %s games only." % _sp
@@ -148,6 +177,8 @@ class Shadow:
                 return
             end = paper.parse_ts(p.get("end"))
             live = self.desk.is_live(p, title, t)
+            if live and not self.cfg.get("lab_live_bots", False):
+                return            # Dec 29: every in-game test bot lost its whole fake wallet, so they're off
             if (p["ask"] - p["bid"]) * 100 > (2.01 if live else 1.01):
                 return
             if paper.COIN_FLIP_WORDS.search(title or "") or p.get("tt") or not paper.one_game(title):
@@ -181,6 +212,14 @@ class Shadow:
                     import real
                     pay = p["ask"] if follow == "YES" else 1 - p["bid"]
                     fair = real._books_fair(self.cfg, title, follow)
+                    why0 = "moved %+.0fc, betting the move was right" % move_c
+                    if fair is not None:
+                        why0 += " (books: %.0fc fair)" % (fair * 100)
+                        if fair - pay >= 0.01:
+                            self.desk.buy(AGREE_BOT, p, follow, None, why0, t, title, url, game)
+                        if pay - fair <= 0.02:
+                            self.desk.buy(SIZED_RISE_BOT, p, follow, None, why0, t, title, url, game,
+                                          stake=BIG_STAKE if fair - pay >= 0.03 else SMALL_STAKE)
                     if fair is None or pay - fair <= 0.02:
                         self.desk.buy(VETO_BOT, p, follow, None, "moved %+.0fc, betting the move was right%s" % (
                             move_c, (" (books: %.0fc fair)" % (fair * 100)) if fair is not None else ""),
@@ -253,7 +292,7 @@ class Shadow:
                         continue
                     if best is None or fair - pay > best[0]:
                         best = (fair - pay, side, fair, pay, booklines._words(m.group(1)))
-                if not best:
+                if not best or best[0] > MAX_REAL_GAP:
                     continue
                 url, game = market_url(p["slug"]), (game_of(p["slug"]) if game_of else None)
                 why = "sportsbooks say %.0fc fair, Polymarket sells it for %.0fc" % (best[2] * 100, best[3] * 100)
@@ -263,6 +302,12 @@ class Shadow:
                     if best[0] >= 0.03:
                         names.append(GAP_SPORT_BOTS.get(sport, GAP_SPORT_BOTS["Other"]))
                         names += [n for n, lo, hi in GAP_PRICE_BOTS if lo <= best[3] <= hi]
+                if sport == "College":
+                    names += [n for n, g, lo, hi, h in COLLEGE_CLONES
+                              if best[0] >= g and lo <= best[3] <= hi and (h is None or start < t + h * 3600)]
+                sized = None
+                if best[0] >= 0.03 and start >= t + 1800:
+                    sized = BIG_STAKE if best[0] >= 0.08 else SMALL_STAKE
                 if start < t + 3600 and best[0] >= 0.03:
                     names.append(LAST_HOUR_BOT)                  # 5-60 minutes before the start
                 if best[0] >= 0.02 and any(w & best[4] for w, _d in moved):
@@ -270,5 +315,7 @@ class Shadow:
                 for name in names:
                     self.desk.buy(name, p, best[1], None, why + (" (books just moved)" if name == MOVED_BOT else ""),
                                   t, title, url, game)
+                if sized:
+                    self.desk.buy(SIZED_GAP_BOT, p, best[1], None, why, t, title, url, game, stake=sized)
         finally:
             bcon.close()

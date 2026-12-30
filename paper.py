@@ -449,7 +449,7 @@ class PaperDesk:
                                 (bot, game)).fetchone()[0]
 
     # ---- buying and selling --------------------------------------------- #
-    def buy(self, bot, p, side, hold_seconds, why, t, title=None, url=None, game=None):
+    def buy(self, bot, p, side, hold_seconds, why, t, title=None, url=None, game=None, stake=None):
         """
         Buy YES or NO on market p for about the standard stake. Like real life, it can
         only buy contracts that are actually for sale in the order book, and pays
@@ -468,7 +468,7 @@ class PaperDesk:
         if not (0.02 <= seen <= 0.98):
             return False
         coef = p.get("fee_coef") if p.get("fee_coef") is not None else self.cfg.get("fee_coefficient", 0.07)
-        budget = min(float(self.cfg.get("paper_stake", 25)), self.cash(bot))
+        budget = min(float(stake if stake else self.cfg.get("paper_stake", 25)), self.cash(bot))
 
         book = self.book(p["slug"])
         if book is None:

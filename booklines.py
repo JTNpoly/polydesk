@@ -192,11 +192,13 @@ def _all_games(bcon):
     if time.time() - _games_cache["t"] < 600 and _games_cache["games"]:
         return _games_cache["games"]
     games = {}
-    for ev, book, home, away, side, prob, start in bcon.execute(
-            "SELECT event_id, book, home, away, side, prob, start_ts FROM lines"):
-        g = games.setdefault(ev, {"home": home, "away": away, "start": start, "books": {},
+    for ev, book, home, away, side, prob, start, team in bcon.execute(
+            "SELECT event_id, book, home, away, side, prob, start_ts, team FROM lines"):
+        g = games.setdefault(ev, {"home": home, "away": away, "start": start, "books": {}, "sel": {},
                                   "hw": _words(home), "aw": _words(away)})
         g["books"].setdefault(book, {})[side] = prob
+        if team and side in ("home", "away"):
+            g["sel"].setdefault(side, set()).update(_words(team))   # the team name the book put on that price
     _games_cache.update(t=time.time(), games=sorted(games.values(), key=lambda g: g["start"]))
     return _games_cache["games"]
 
@@ -219,9 +221,21 @@ def fair_price(bcon, title, team, opened_ts):
             mine = "away"
         else:
             continue
+        # Dec 29 fix: trust the team name printed on the price, not the book's "home/away" label. If they
+        # disagree (a book mixed up home and away), use the side whose name matches our team.
+        sel = g.get("sel") or {}
+        if sel.get("home") and sel.get("away"):
+            if tw & sel["away"] and not tw & sel["home"]:
+                mine = "away"
+            elif tw & sel["home"] and not tw & sel["away"]:
+                mine = "home"
+            else:
+                continue                                # can't tell which price is our team: skip it
         # soccer has a draw: divide by all three so the vig comes out fairly
         fair = [b[mine] / sum(b.values()) for b in g["books"].values() if "home" in b and "away" in b]
         if fair:
+            if max(fair) - min(fair) > 0.08:
+                continue                                # DraftKings and FanDuel disagree a lot: one is stale
             return sum(fair) / len(fair)
     return None
 
