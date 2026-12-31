@@ -177,6 +177,18 @@ def _client():
     return _timed(lambda: PolymarketUS(key_id=key[0], secret_key=key[1]))
 
 
+def _total_balance(client):
+    """Polymarket's currentBalance: free cash + money held in open bets (counts open bets at full payout,
+    so it is never LOWER than the real account value). None if it can't be read."""
+    try:
+        data = _as_dict(_timed(_find(client, "account", "balances")))
+        b = (data.get("balances") or [{}])[0]
+        v = b.get("currentBalance")
+        return float(v.get("value") if isinstance(v, dict) else v)
+    except Exception:
+        return None
+
+
 def _cash(client):
     """Money free to bet with right now (buying power), not counting money tied up in other bets."""
     data = _as_dict(_timed(_find(client, "account", "balances")))
@@ -235,8 +247,23 @@ def on_paper_buy(con, cfg, bot, p, side, title):
                     st["start_value"] = value                 # where the real account started
                 if st.get("day") != today:
                     st["day"], st["day_start"] = today, value
-                if cfg.get("real_stop_fraction", 0.5) > 0 and \
-                        value <= st["start_value"] * cfg.get("real_stop_fraction", 0.5):
+                line = st["start_value"] * cfg.get("real_stop_fraction", 0.5)
+                low = cfg.get("real_stop_fraction", 0.5) > 0 and value <= line
+                if low:
+                    # Dec 30 fix: a finished bet's money can sit "held" for a while before Polymarket pays it out.
+                    # It's then in neither free cash nor our open bets, so the account LOOKED half gone when it
+                    # wasn't. Only stop if Polymarket's own total agrees AND it stays low for 30+ minutes.
+                    total = _total_balance(client)
+                    if total is not None and total > line:
+                        low = False
+                    elif not st.get("low_since"):
+                        st["low_since"] = time.time()
+                        low = False
+                    elif time.time() - st["low_since"] < 1800:
+                        low = False
+                if not low and (value > line):
+                    st.pop("low_since", None)
+                if low:
                     st["stopped"] = True
                     _set(con, real_state=json.dumps(st), real_mode="off")
                     _log(con, md, slug, title, side, 0, 0, 0, "STOPPED", None,
